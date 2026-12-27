@@ -260,6 +260,9 @@ static bool is_game_running() {
         else if (WIFSIGNALED(status)) code = 128u + static_cast<uint32_t>(WTERMSIG(status));
     }
     g_game_pid = -1;
+    // Reload spidey_settings.json so any changes made inside the in-game [F2] menu
+    // are immediately reflected in the Launcher and never overwritten on next Play.
+    load_game_settings();
     spidey_buglog_log_process_exit("SpideyHDRecomp", code);
     if (code != 0) {
         char msg[256];
