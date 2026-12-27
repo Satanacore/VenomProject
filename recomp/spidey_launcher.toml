@@ -88,7 +88,7 @@ text = "FUN_800c15fc(rdram, ctx); return;"
 [[patches.hook]]
 func = "FUN_800d6b44"
 before_vram = 0x800D6B44
-text = "if (!g_in_native_tex_load) { spidey_hook_tex_load(rdram, ctx); return; }"
+text = "extern int g_in_native_tex_load; if (!g_in_native_tex_load) { spidey_hook_tex_load(rdram, ctx); return; }"
 
 [[patches.hook]]
 func = "FUN_80011ad0"
@@ -113,12 +113,52 @@ text = "osContInit_recomp(rdram, ctx); return;"
 [[patches.hook]]
 func = "FUN_80008060"
 before_vram = 0x80008060
-text = "if ((uint32_t)ctx->r5 >= 0x80000000u) MEM_B(0, ctx->r5) = 0; ctx->r2 = 0; return;"
+text = "extern void spidey_pfs_is_plug(uint8_t*, recomp_context*); spidey_pfs_is_plug(rdram, ctx); return;"
 
 [[patches.hook]]
 func = "FUN_800083d0"
 before_vram = 0x800083D0
-text = "osPfsInitPak_recomp(rdram, ctx); return;"
+text = "extern void spidey_pfs_init_pak(uint8_t*, recomp_context*); spidey_pfs_init_pak(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000c0f0"
+before_vram = 0x8000C0F0
+text = "extern void spidey_pfs_allocate_file(uint8_t*, recomp_context*); spidey_pfs_allocate_file(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000c8a0"
+before_vram = 0x8000C8A0
+text = "extern void spidey_pfs_delete_file(uint8_t*, recomp_context*); spidey_pfs_delete_file(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000cfac"
+before_vram = 0x8000CFAC
+text = "extern void spidey_pfs_read_write_file(uint8_t*, recomp_context*); spidey_pfs_read_write_file(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000d3b0"
+before_vram = 0x8000D3B0
+text = "extern void spidey_pfs_file_state(uint8_t*, recomp_context*); spidey_pfs_file_state(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000d6a0"
+before_vram = 0x8000D6A0
+text = "extern void spidey_pfs_find_file(uint8_t*, recomp_context*); spidey_pfs_find_file(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000d860"
+before_vram = 0x8000D860
+text = "extern void spidey_pfs_free_blocks(uint8_t*, recomp_context*); spidey_pfs_free_blocks(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000d9b0"
+before_vram = 0x8000D9B0
+text = "extern void spidey_pfs_num_files(uint8_t*, recomp_context*); spidey_pfs_num_files(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000db00"
+before_vram = 0x8000DB00
+text = "extern void spidey_pfs_repair_id(uint8_t*, recomp_context*); spidey_pfs_repair_id(rdram, ctx); return;"
 
 [[patches.hook]]
 func = "FUN_8000abf0"

@@ -531,6 +531,10 @@ static bool get_n64_input(int controller_num, uint16_t* buttons, float* x, float
     return spidey_input_get_n64(controller_num, buttons, x, y);
 }
 
+extern "C" void FUN_80024ad4(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024adc(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024ae4(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024aec(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_80035638(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800369bc(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_8004a1dc(uint8_t* rdram, recomp_context* ctx);
@@ -751,6 +755,10 @@ extern "C" void spidey_pi_rom_read_impl(uint8_t* rdram, recomp_context* ctx) {
 }
 
 #include <dbghelp.h>
+extern "C" void FUN_80024ad4(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024adc(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024ae4(uint8_t* rdram, recomp_context* ctx);
+extern "C" void FUN_80024aec(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_80035638(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800369bc(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_8004a1dc(uint8_t* rdram, recomp_context* ctx);
@@ -1230,6 +1238,12 @@ int main(int argc, char** argv) {
     cfg.input_callbacks.poll_input = &poll_sdl_input;
     cfg.input_callbacks.get_input = &get_n64_input;
     cfg.input_callbacks.set_rumble = &spidey_input_set_rumble;
+    cfg.input_callbacks.get_connected_device_info = [](int controller_num) -> ultramodern::input::connected_device_info_t {
+        if (controller_num == 0) {
+            return { ultramodern::input::Device::Controller, ultramodern::input::Pak::RumblePak };
+        }
+        return { ultramodern::input::Device::None, ultramodern::input::Pak::None };
+    };
     cfg.gfx_callbacks.create_gfx = []() -> ultramodern::gfx_callbacks_t::gfx_data_t { log_boot("CREATE_GFX_RETURNED"); return nullptr; };
     cfg.gfx_callbacks.create_window = [](ultramodern::gfx_callbacks_t::gfx_data_t) -> ultramodern::renderer::WindowHandle {
         g_window_thread_id = std::this_thread::get_id();
