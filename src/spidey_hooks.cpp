@@ -1,0 +1,525 @@
+#include <thread>
+#include <windows.h>
+#include <windows.h>
+#include "recomp.h"
+#include "funcs.h"
+#include "spidey_input.h"
+#include "spidey_menu.h"
+#include "spidey_bug_logger.h"
+#include "spidey_paths.h"
+#include <cstdint>
+#include <cstring>
+#include <cstdio>
+#include <cstdarg>
+#include <cmath>
+#include <mutex>
+
+extern std::recursive_mutex g_spidey_n64_cpu_mtx;
+extern "C" int g_spidey_autotest;
+extern "C" uint32_t g_spidey_mainloop_ticks;
+
+extern "C" void spidey_log_hex(const char* tag, uint32_t val);
+extern "C" void spidey_diag_log(const char* fmt, ...) {
+    static FILE* f = nullptr;
+    if (!f) f = fopen(spidey_path("spidey_diag.log").c_str(), "a");
+    char msg[1024];
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (f) {
+        fputs(msg, f);
+        fflush(f);
+    }
+    // Mirror notable diagnostics, guards, warnings, and errors into spidey_bug_report.log
+    if (strstr(msg, "MEMSET_GUARD") || strstr(msg, "BLOCKED") || strstr(msg, "NULL_JUMP")) {
+        spidey_buglog_write(SPIDEY_LOG_BUG, "HOOK", "%s", msg);
+    } else if (strstr(msg, "WARN") || strstr(msg, "FAIL") || strstr(msg, "ERROR")) {
+        spidey_buglog_write(SPIDEY_LOG_WARN, "HOOK", "%s", msg);
+    } else if (strstr(msg, "CGAME_RUN") || strstr(msg, "ENSURE") || strstr(msg, "SEED")) {
+        spidey_buglog_write(SPIDEY_LOG_INFO, "HOOK", "%s", msg);
+    }
+}
+extern "C" void spidey_alloc_impl(uint8_t* rdram, recomp_context* ctx);
+extern "C" void spidey_pi_rom_read_impl(uint8_t* rdram, recomp_context* ctx);
+extern "C" void spidey_submit_gfx_task(uint8_t* rdram, recomp_context* ctx);
+
+extern "C" const char* spidey_get_leaf(int back);
+extern "C" void spidey_hook_memset(uint8_t* rdram, recomp_context* ctx) {
+    uint32_t dst = (uint32_t)ctx->r4;
+    uint8_t  val = (uint8_t)(ctx->r5 & 0xFFu);
+    uint32_t len = (uint32_t)ctx->r6;
+    ctx->r2 = (int64_t)(int32_t)dst;
+    if (len == 0) return;
+    if (dst < 0x800E0000u || dst >= 0x80800000u || len > 0x00720000u || (dst + len) > 0x80800000u) {
+        static int bad_ms = 0;
+        if (++bad_ms <= 40) {
+            spidey_diag_log("[MEMSET_GUARD] #%d BLOCKED dst=%08X val=%02X len=%08X ra=%08X sp=%08X chain=%s->%s->%s->%s\n",
+                bad_ms, dst, (unsigned)val, len, (uint32_t)ctx->r31, (uint32_t)ctx->r29,
+                spidey_get_leaf(4), spidey_get_leaf(3), spidey_get_leaf(2), spidey_get_leaf(1));
+        }
+        return;
+    }
+    uint32_t cur = dst;
+    uint32_t end = dst + len;
+    while (cur < end && (cur & 3u)) {
+        MEM_B(0, (int32_t)cur) = val;
+        cur++;
+    }
+    uint32_t wval = (uint32_t)val | ((uint32_t)val << 8) | ((uint32_t)val << 16) | ((uint32_t)val << 24);
+    while (cur + 4u <= end) {
+        MEM_W(0, (int32_t)cur) = (int32_t)wval;
+        cur += 4u;
+    }
+    while (cur < end) {
+        MEM_B(0, (int32_t)cur) = val;
+        cur++;
+    }
+}
+
+extern "C" void spidey_hook_pkr_open(uint8_t* rdram, recomp_context* ctx) {
+    spidey_diag_log("[PKR_OPEN] a0=%08X a1=%08X sp=%08X\n", (uint32_t)ctx->r4, (uint32_t)ctx->r5, (uint32_t)ctx->r29);
+    // native FUN_800ce3b0 stores a1 at [a0+4] itself; do not duplicate/modify.
+}
+
+extern "C" void spidey_hook_pkr_stream_open(uint8_t* rdram, recomp_context* ctx) {
+    spidey_diag_log("[PKR_STREAM_OPEN] a0=%08X a1=%08X sp=%08X\n", (uint32_t)ctx->r4, (uint32_t)ctx->r5, (uint32_t)ctx->r29);
+}
+
+extern "C" void spidey_hook_pkr_chunk(uint8_t* rdram, recomp_context* ctx) {
+    // NOTE: r7/a3 here is the destination buffer pointer, NOT an async flag.
+    // Do not clobber it.
+}
+
+extern "C" void spidey_hook_pkr_read_sync(uint8_t* rdram, recomp_context* ctx) {
+    // r7/a3 at FUN_800bb194 entry is the async queue flag. Force synchronous mode.
+    // Do NOT touch the caller's stack: [caller_sp+0x10] is the 5th argument (page count=1).
+    ctx->r7 = 0;
+}
+
+extern "C" void spidey_hook_pi_read(uint8_t* rdram, recomp_context* ctx) {
+    int64_t roff = ctx->r5, sz = ctx->r6, dst = ctx->r7;
+    ctx->r4 = roff;
+    ctx->r5 = dst;
+    ctx->r6 = sz;
+    spidey_pi_rom_read_impl(rdram, ctx);
+    ctx->r2 = 1;
+}
+
+extern "C" void spidey_hook_pi_async_read(uint8_t* rdram, recomp_context* ctx) {
+    int64_t roff = ctx->r5, sz = ctx->r6, dst = ctx->r7;
+    ctx->r4 = roff;
+    ctx->r5 = dst;
+    ctx->r6 = sz;
+    spidey_pi_rom_read_impl(rdram, ctx);
+}
+extern "C" int g_in_native_tex_load = 0;
+static void spidey_dump_wad_state(uint8_t* rdram, const char* tag) {
+    spidey_diag_log("[WADSTATE %s] global(800FBF44): %08X %08X %08X %08X | texwad(80105090): %08X %08X %08X %08X %08X %08X %08X %08X | texmgr(801050E0): table=%08X count=%d cache=%d\n",
+        tag,
+        (uint32_t)MEM_W(0, S32(0x800FBF44u)), (uint32_t)MEM_W(4, S32(0x800FBF44u)), (uint32_t)MEM_W(8, S32(0x800FBF44u)), (uint32_t)MEM_W(12, S32(0x800FBF44u)),
+        (uint32_t)MEM_W(0, S32(0x80105090u)), (uint32_t)MEM_W(4, S32(0x80105090u)), (uint32_t)MEM_W(8, S32(0x80105090u)), (uint32_t)MEM_W(12, S32(0x80105090u)),
+        (uint32_t)MEM_W(16, S32(0x80105090u)), (uint32_t)MEM_W(20, S32(0x80105090u)), (uint32_t)MEM_W(24, S32(0x80105090u)), (uint32_t)MEM_W(28, S32(0x80105090u)),
+        (uint32_t)MEM_W(0, S32(0x801050E0u)), (int32_t)MEM_W(4, S32(0x801050E0u)), (uint32_t)MEM_W(8, S32(0x801050E0u)));
+}
+extern "C" void spidey_ensure_wads_loaded(uint8_t* rdram, recomp_context* ctx) {
+    static bool wad_init_done = false;
+    if (wad_init_done) return;
+    wad_init_done = true;
+    spidey_dump_wad_state(rdram, "ensure_enter");
+
+    // 1. Read TexWAD table (0x420 bytes = 262 textures/fonts) from ROM 0x0089E9CE into 0x803C0000
+    recomp_context ic = *ctx;
+    ic.r4 = 0x0089E9CE;
+    ic.r5 = S32(0x803C0000u);
+    ic.r6 = 0x420;
+    spidey_pi_rom_read_impl(rdram, &ic);
+
+    uint32_t tex_cnt = (uint32_t)MEM_W(0x0, S32(0x803C0000u));
+    printf("[SpideyDiag] TEXWAD_DIRECT_LOAD: cnt=0x%X (%u) off0=0x%X off5=0x%X\n",
+        tex_cnt, tex_cnt,
+        (uint32_t)MEM_W(0x4, S32(0x803C0000u)),
+        (uint32_t)MEM_W(0x18, S32(0x803C0000u)));
+    fflush(stdout);
+
+    spidey_diag_log("[ENSURE] tex_cnt=%X\n", tex_cnt);
+    if (tex_cnt == 0x106u) { spidey_diag_log("[ENSURE] TexWAD table cached at 0x803C0000 (262 entries)\n"); }
+    spidey_dump_wad_state(rdram, "ensure_exit");
+}
+extern "C" void spidey_hook_tex_load(uint8_t* rdram, recomp_context* ctx) {
+    uint32_t tid = (uint32_t)ctx->r5; static int all_tid_c = 0; if (++all_tid_c <= 25) spidey_log_hex("REQ_TID", tid);
+    static int diag_c = 0; if (++diag_c <= 80) { spidey_diag_log("[TEX_ENTER] #%d tid=%u\n", diag_c, tid); if (diag_c <= 12) spidey_dump_wad_state(rdram, "tex_enter"); }
+    // Synthetic TexWAD bypass disabled: rely on the native PKR/TexWAD init chain.
+    spidey_ensure_wads_loaded(rdram, ctx);
+    g_in_native_tex_load = 1;
+    FUN_800d6b44(rdram, ctx);
+    g_in_native_tex_load = 0;
+
+    uint32_t ent = (uint32_t)ctx->r2;
+    uint32_t tex_hdr = (ent >= 0x80000000u) ? (uint32_t)MEM_W(0x4, (int32_t)ent) : 0;
+    if (diag_c <= 80) spidey_diag_log("[TEX_AFTER_NATIVE] tid=%u ent=%08X hdr=%08X bpp=%u\n", tid, ent, tex_hdr, (tex_hdr >= 0x80000000u) ? (uint32_t)MEM_BU((int32_t)tex_hdr, 0x3F) : 0);
+    if (tex_hdr < 0x80000000u || MEM_BU(tex_hdr, 0x3F) == 0 || MEM_BU(tex_hdr, 0x3F) > 32) {
+        static uint32_t s_tex_cache[262] = {0};
+        uint32_t fb_ent = 0x803B0000u + (tid & 0x7FFu) * 8;
+        if (tid < 0x106u) {
+            if (s_tex_cache[tid] == 0) {
+                uint32_t off0 = (uint32_t)MEM_W((int32_t)(4 + tid * 4), S32(0x803C0000u));
+                uint32_t off1 = (uint32_t)MEM_W((int32_t)(8 + tid * 4), S32(0x803C0000u));
+                uint32_t comp_sz = (off1 > off0) ? (off1 - off0) : 0;
+                if (comp_sz > 0 && comp_sz < 0x80000u) {
+                    recomp_context dc = *ctx;
+                    uint32_t src_buf = 0x802C0000u;
+                    uint32_t raw_buf = 0x802D0000u;
+
+                    dc.r4 = 0x0089E9CE + off0;
+                    dc.r5 = (int32_t)src_buf;
+                    dc.r6 = (int32_t)comp_sz;
+                    spidey_pi_rom_read_impl(rdram, &dc);
+
+                    uint32_t decomp_sz = (uint32_t)MEM_W(0x4, (int32_t)src_buf);
+                    if (decomp_sz == 0 || decomp_sz > 0x200000u) decomp_sz = 0x10000u;
+
+                    dc.r4 = (int32_t)src_buf;
+                    dc.r5 = (int32_t)raw_buf;
+                    FUN_80000b1c(rdram, &dc);
+
+                    static int raw_log_cnt = 0;
+                    if (++raw_log_cnt <= 10) {
+                        printf("[SpideyDiag] TID_RAW[%u] (sz=0x%X): ", tid, decomp_sz);
+                        for (int b = 0; b < 32; ++b) printf("%02X ", MEM_BU(raw_buf, b));
+                        printf("\n"); fflush(stdout);
+                    }
+
+                    uint8_t c0 = MEM_BU(raw_buf, 0);
+                    uint16_t rec_pix_sz = (uint16_t)((MEM_BU(raw_buf, 0x2A) << 8) | MEM_BU(raw_buf, 0x2B));
+                    uint8_t rec_fmt = MEM_BU(raw_buf, 0x27);
+                    if (tid == 5 || tid == 222 || tid == 0xde) {
+                        char hx[512]; int hp = 0;
+                        for (int b = 0; b < 80 && hp < 500; ++b) hp += snprintf(hx + hp, sizeof(hx) - hp, "%02X ", (unsigned)MEM_BU(raw_buf, b));
+                        hx[hp] = 0;
+                        spidey_diag_log("[TID_RAWFULL tid=%u sz=0x%X] %s\n", tid, decomp_sz, hx);
+                    }
+                    if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9') || c0 == '_') {
+                        // Named texture/font record: parse with native FUN_800d61d0.
+                        static int s_tex_build_depth = 0;
+                        if (s_tex_build_depth < 4) {
+                            s_tex_build_depth++;
+                            dc.r4 = 0x88;
+                            spidey_alloc_impl(rdram, &dc);
+                            uint32_t dst_hdr = (uint32_t)dc.r2;
+                            if (dst_hdr >= 0x80000000u) {
+                                for (uint32_t z = 0; z < 0x88; z += 4) MEM_W((int32_t)z, (int32_t)dst_hdr) = 0;
+                                dc.r4 = (int32_t)dst_hdr;
+                                dc.r5 = (int32_t)raw_buf;
+                                FUN_800d61d0(rdram, &dc);
+                                uint32_t built_hdr = (uint32_t)MEM_W(0x54, (int32_t)dst_hdr);
+                                uint32_t pix_ptr = (uint32_t)MEM_W(0x5C, (int32_t)dst_hdr);
+                                uint8_t built_bpp = MEM_BU(dst_hdr, 0x3F);
+                                if ((built_hdr >= 0x80000000u || pix_ptr >= 0x80000000u) && built_bpp >= 1 && built_bpp <= 32) {
+                                    s_tex_cache[tid] = dst_hdr;
+                                    printf("[SpideyDiag] TEX_NATIVE_BUILT: tid=%u hdr=0x%08X dl=0x%08X pix=0x%08X fmt=%u type=%u pixsz=0x%X\n",
+                                        tid, dst_hdr, built_hdr, pix_ptr,
+                                        (uint32_t)MEM_BU(dst_hdr, 0x3F), (uint32_t)MEM_BU(dst_hdr, 0x3E), (uint32_t)rec_pix_sz);
+                                    fflush(stdout);
+                                }
+                            }
+                            s_tex_build_depth--;
+                        }
+                    } else if (decomp_sz >= 0x100u) {
+                        // Raw bitmap payload (e.g., 0x4000 = 256x128 4-bit I4 font/title sheets)
+                        static uint32_t s_tex_arena = 0x802A0000u;
+                        uint32_t aligned_pix_sz = (decomp_sz + 15u) & ~15u;
+                        uint32_t total_sz = 0x80u + aligned_pix_sz + 0x60u;
+                        uint32_t dst_hdr = s_tex_arena;
+                        s_tex_arena += total_sz;
+                        for (uint32_t z = 0; z < 0x80; z += 4) MEM_W((int32_t)z, (int32_t)dst_hdr) = 0;
+                        for (uint32_t z = 0; z < decomp_sz; z += 4) MEM_W((int32_t)(0x80u + z), (int32_t)dst_hdr) = MEM_W((int32_t)z, (int32_t)raw_buf);
+                        uint32_t pix = dst_hdr + 0x80u;
+                        uint32_t tdl = (pix + aligned_pix_sz + 7u) & ~7u;
+
+                        uint16_t tex_w = 256, tex_h = 128;
+                        uint8_t  tex_fmt = 4; // G_IM_FMT_I (Intensity)
+                        uint8_t  tex_bpp = 4; // 4-bit (G_IM_SIZ_4b)
+                        uint32_t mask_s = 8, mask_t = 7;
+                        if (decomp_sz == 0x4000u && tid != 5u) { tex_w = 128; tex_h = 64; tex_fmt = 0; tex_bpp = 16; mask_s = 7; mask_t = 6; } else if (decomp_sz == 0x2000u) { tex_w = 128; tex_h = 128; mask_s = 7; mask_t = 7; }
+                        else if (decomp_sz == 0x2000u) { tex_w = 128; tex_h = 128; mask_s = 7; mask_t = 7; }
+                        else if (decomp_sz == 0x8000u) { tex_w = 256; tex_h = 256; mask_s = 8; mask_t = 8; }
+                        else if (decomp_sz == 0x10000u) { tex_w = 256; tex_h = 128; tex_fmt = 0; tex_bpp = 16; mask_s = 8; mask_t = 7; }
+
+                        uint32_t siz_code = (tex_bpp == 4) ? 0u : ((tex_bpp == 8) ? 1u : 2u);
+                        uint32_t load_texels = (decomp_sz >> 1);
+                        if (load_texels > 2048u) load_texels = 2048u;
+                        uint32_t lrs = (load_texels > 0u) ? (load_texels - 1u) : 0u;
+                        uint32_t line_16b = ((tex_w * tex_bpp) + 63u) >> 6;
+                        uint32_t dxt = 0u; // Linear bitmap in RDRAM: do not odd-row word-swap in LoadBlock
+
+                        uint32_t settile_w0 = 0xF5000000u | ((uint32_t)tex_fmt << 21) | (siz_code << 19) | ((line_16b & 0x1FFu) << 9);
+                        uint32_t settile_w1 = ((mask_t & 0xFu) << 14) | ((mask_s & 0xFu) << 4);
+                        uint32_t tilesize_w1 = (((uint32_t)(tex_w - 1u) * 4u & 0xFFFu) << 12) | ((uint32_t)(tex_h - 1u) * 4u & 0xFFFu);
+
+                        MEM_W(0x00, (int32_t)tdl) = (int32_t)0xE7000000u; MEM_W(0x04, (int32_t)tdl) = 0;
+                        uint32_t timg_w0 = 0xFD000000u | ((uint32_t)tex_fmt << 21) | (siz_code << 19) | ((uint32_t)(tex_w - 1u) & 0xFFFu);
+                        uint32_t loadtile_w0 = 0xF5000000u | ((uint32_t)tex_fmt << 21) | (siz_code << 19) | ((line_16b & 0x1FFu) << 9);
+                        MEM_W(0x08, (int32_t)tdl) = (int32_t)timg_w0;     MEM_W(0x0C, (int32_t)tdl) = (int32_t)(pix & 0x00FFFFFFu);
+                        MEM_W(0x10, (int32_t)tdl) = (int32_t)loadtile_w0; MEM_W(0x14, (int32_t)tdl) = (int32_t)0x07000000u;
+                        MEM_W(0x18, (int32_t)tdl) = (int32_t)0xE6000000u; MEM_W(0x1C, (int32_t)tdl) = 0;
+                        MEM_W(0x20, (int32_t)tdl) = (int32_t)0xF4000000u; MEM_W(0x24, (int32_t)tdl) = (int32_t)(0x07000000u | tilesize_w1);
+                        MEM_W(0x28, (int32_t)tdl) = (int32_t)0xE7000000u; MEM_W(0x2C, (int32_t)tdl) = 0;
+                        MEM_W(0x30, (int32_t)tdl) = (int32_t)settile_w0;  MEM_W(0x34, (int32_t)tdl) = (int32_t)settile_w1; // Configure tile=0 (default G_TEXRECT / SetTileSize target)
+                        MEM_W(0x38, (int32_t)tdl) = (int32_t)0xF2000000u; MEM_W(0x3C, (int32_t)tdl) = (int32_t)tilesize_w1;
+                        MEM_W(0x40, (int32_t)tdl) = (int32_t)settile_w0;  MEM_W(0x44, (int32_t)tdl) = (int32_t)(settile_w1 | (1u << 24)); // Also configure tile=1
+                        MEM_W(0x48, (int32_t)tdl) = (int32_t)0xF2000000u; MEM_W(0x4C, (int32_t)tdl) = (int32_t)(tilesize_w1 | (1u << 24));
+                        MEM_W(0x50, (int32_t)tdl) = (int32_t)0xDF000000u; MEM_W(0x54, (int32_t)tdl) = 0;
+                        MEM_W(0x00, (int32_t)dst_hdr) = (int32_t)0xDE000000u; MEM_W(0x04, (int32_t)dst_hdr) = (int32_t)(tdl & 0x00FFFFFFu);
+                        MEM_W(0x08, (int32_t)dst_hdr) = (int32_t)0xDF000000u; MEM_W(0x0C, (int32_t)dst_hdr) = 0;
+                        MEM_H(0x38, (int32_t)dst_hdr) = (int16_t)tex_w;
+                        MEM_H(0x3A, (int32_t)dst_hdr) = (int16_t)tex_h;
+                        MEM_B(0x3E, (int32_t)dst_hdr) = tex_fmt;
+                        MEM_B(0x3F, (int32_t)dst_hdr) = tex_bpp;
+                        MEM_W(0x50, (int32_t)dst_hdr) = (int32_t)tdl;
+                        MEM_W(0x54, (int32_t)dst_hdr) = (int32_t)tdl;
+                        MEM_W(0x5C, (int32_t)dst_hdr) = (int32_t)pix;
+                        MEM_H(0x6A, (int32_t)dst_hdr) = (int16_t)tid;
+                        MEM_W(0x6C, (int32_t)dst_hdr) = (int32_t)0xF2000000u;
+                        MEM_W(0x70, (int32_t)dst_hdr) = (int32_t)tilesize_w1;
+                        s_tex_cache[tid] = dst_hdr;
+                        printf("[SpideyDiag] REAL_PIX_LOADED: tid=%u hdr=0x%08X sz=0x%X pix=0x%08X fmt=%u\n", tid, dst_hdr, decomp_sz, pix, (uint32_t)rec_fmt);
+                        fflush(stdout);
+                    }
+                }
+            }
+            if (s_tex_cache[tid] != 0) {
+                MEM_W(0x0, (int32_t)fb_ent) = (int32_t)tid;
+                MEM_W(0x4, (int32_t)fb_ent) = (int32_t)s_tex_cache[tid];
+                ctx->r2 = (int64_t)(int32_t)fb_ent;
+                return;
+            }
+        }
+        uint32_t fb_hdr = 0x80290000u;
+        static bool initialized = false;
+        if (!initialized) {
+            std::memset(rdram + 0x00290000u, 0x00, 0x10000u);
+            MEM_W(0x80, (int32_t)0x80290000u) = (int32_t)0xDF000000u;
+            MEM_W(0x84, (int32_t)0x80290000u) = 0;
+            std::memset(rdram + 0x00290000u, 0, 0x80u);
+            initialized = true;
+        }
+        MEM_H(0x38, (int32_t)fb_hdr) = 256;
+        MEM_H(0x3A, (int32_t)fb_hdr) = 256;
+        MEM_B(0x3F, (int32_t)fb_hdr) = 16;
+        MEM_W(0x00, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x04, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x08, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x0C, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x10, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x54, (int32_t)fb_hdr) = S32(0x80290080u);
+        MEM_W(0x5C, (int32_t)fb_hdr) = S32(0x80290100u);
+        printf("[SpideyDiag] FALLBACK_TID: tid=%u\n", tid); fflush(stdout);
+        MEM_W(0x0, (int32_t)fb_ent) = (int32_t)tid;
+        MEM_W(0x4, (int32_t)fb_ent) = (int32_t)fb_hdr;
+        ctx->r2 = (int64_t)(int32_t)fb_ent;
+    } else {
+        static int hit_cnt = 0;
+        if (++hit_cnt <= 5) spidey_log_hex("TEX_NATIVE_LOADED_TID", tid);
+    }
+}
+
+extern "C++" HANDLE g_game_thread_handle;
+extern "C++" HANDLE g_n64_game_thread;
+extern "C" void FUN_80024ad4(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 6; }
+extern "C" void FUN_80024adc(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 5; }
+extern "C" void FUN_80024ae4(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 3; }
+extern "C" void FUN_80024aec(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 2; }
+extern "C" void FUN_800e26d4(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = S32(0x800E26E0u); }
+extern "C" void FUN_800d9f3c(uint8_t* rdram, recomp_context* ctx) { }
+extern "C" void FUN_800c20dc(uint8_t* rdram, recomp_context* ctx) {
+    uint32_t v1 = (uint32_t)MEM_W(0x1D8, ctx->r4);
+    uint32_t a2 = (uint32_t)MEM_W(0x1D4, ctx->r4);
+    uint32_t v0 = (v1 << 2) + a2;
+    MEM_W(0x0, (int32_t)v0) = (int32_t)ctx->r5;
+    MEM_W(0x1D8, ctx->r4) = (int32_t)(v1 + 1);
+}
+
+extern "C" void spidey_wait_vblank(uint8_t* rdram, recomp_context* ctx);
+extern "C" void spidey_hook_cgame_run(uint8_t* rdram, recomp_context* ctx) {
+    // Move main thread onto a dedicated 128KB stack (0x807A0000..0x807BFFF0), strictly above the Z-buffer (0x80700000..0x80796040)
+    // and reserved in the game's main heap (0x800FBAD0) immediately after FUN_800c1434 below.
+    ctx->r29 = S32(0x807BFFF0u);
+    spidey_log_hex("CGAME_RUN_NATIVE_ENTER", 1); DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_game_thread_handle, 0, FALSE, DUPLICATE_SAME_ACCESS); g_n64_game_thread = g_game_thread_handle;
+    MEM_W(0x1C4C, S32(0x8001 << 16)) = S32(0xB0080516u);
+    MEM_W(0x1C48, S32(0x8001 << 16)) = 0x00080516;
+    MEM_W(-0x40D0, S32(0x8010 << 16)) = S32(0x800E4278u);
+
+ctx->r4 = S32(0x800E4278u);
+    ctx->r5 = S32(0x8011E750u);
+    ctx->r6 = 0x002E18B0;
+    MEM_W(0x1C4, S32(0x800E4278u)) = S32(0x80016C30u);
+    ctx->r4 = S32(0x800E4470u); FUN_800d8320(rdram, ctx);
+    ctx->r4 = S32(0x800E46B0u); FUN_800d8320(rdram, ctx);
+    ctx->r4 = S32(0x800E48F0u); FUN_800d8320(rdram, ctx);
+    ctx->r4 = S32(0x800E4278u);
+    ctx->r5 = S32(0x8011E750u);
+    ctx->r6 = 0x002E18B0;
+    MEM_W(0x1C4, S32(0x800FCB40u)) = S32(0x80021F38u);
+    MEM_W(0x1C4, S32(0x80107330u)) = S32(0x80022CD0u);
+    MEM_W(0x327C, S32(0x800E << 16)) = 0;
+    MEM_W(0x3270, S32(0x800E << 16)) = 0;
+    MEM_W(0x3274, S32(0x800E << 16)) = 0;
+    FUN_800c1434(rdram, ctx);
+    // Reserve dedicated main-thread stack (0x807A0000..0x807BFFF0) in the game's main heap (0x800FBAD0)
+    // via unlocked FUN_800bf034 so heap allocations can never overwrite active stack frames.
+    {
+        recomp_context rc = *ctx;
+        rc.r4 = S32(0x800FBAD0u);
+        rc.r5 = S32(0x807A0000u);
+        rc.r6 = 0x00020000;
+        FUN_800bf034(rdram, &rc);
+    }
+    spidey_ensure_wads_loaded(rdram, ctx);
+    ctx->r4 = S32(0x800FCB40u);
+    ctx->r5 = S32(0x800C2090u);
+    ctx->r6 = S32(0x800E4440u);
+    FUN_800c1fd0(rdram, ctx);
+    // Mark Controller 0 plugged in & Expansion Pak present before CGame::Init (FUN_80023530)
+    MEM_B(0x00, S32(0x8010E3D0u)) = 1;
+    MEM_B(0x01, S32(0x8010E3D0u)) = 1;
+    MEM_W(0x00, S32(0x800FBF94u)) = 1;
+    // Run authentic CGame::Init (FUN_80023530) if FUN_800c1434 didn't already set NextID
+    if (MEM_W(0x3274, S32(0x800E << 16)) == 0) {
+        spidey_diag_log("[CGAME_RUN] Calling native FUN_80023530 (CGame::Init)...\n");
+        ctx->r4 = S32(0x800E4278u);
+        FUN_80023530(rdram, ctx);
+    }
+    uint32_t init_next = (uint32_t)MEM_W(0x3274, S32(0x800E << 16));
+    uint32_t init_cur  = (uint32_t)MEM_W(0x3270, S32(0x800E << 16));
+    uint32_t init_scr  = (uint32_t)MEM_W(0x327C, S32(0x800E << 16));
+    spidey_diag_log("[CGAME_RUN] After CGame::Init: CurID=%u NextID=%u Scr=0x%08X\n", init_cur, init_next, init_scr);
+    // If no state chosen or controller-missing screen (0x14), start at Title/FrontEnd (NextID=2 -> logos/intro, 3 -> CFrontEndScreen)
+    if (init_next == 0) {
+        MEM_W(0x3274, S32(0x800E << 16)) = 2;
+    }
+    spidey_log_hex("CGAME_NATIVE_LOOP_START", (uint32_t)MEM_W(0x3274, S32(0x800E << 16)));
+    while (true) {
+        ctx->r4 = S32(0x800E4278u);
+        FUN_800c0e6c(rdram, ctx);
+        spidey_wait_vblank(rdram, ctx);
+    }
+}
+
+extern "C" void spidey_hook_level_lookup(uint8_t* rdram, recomp_context* ctx) {
+    uint32_t str_addr = static_cast<uint32_t>(ctx->r5);
+    if (str_addr >= 0x80000000u && str_addr < 0x807FFF80u) {
+        char buf[32]{};
+        for (int i = 0; i < 31; ++i) {
+            uint8_t ch = MEM_BU(0, static_cast<int32_t>(str_addr + i));
+            if (ch == 0) break;
+            buf[i] = static_cast<char>(ch);
+        }
+        if (buf[0] != '\0') {
+            spidey_tod_set_level_name(buf);
+        }
+    }
+}
+
+extern "C" void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx) {
+    // Runs right before native FUN_80023ae0 (CGame::Update). MUST preserve ctx->r4 ($a0 = CGame* this).
+    int64_t saved_r4 = ctx->r4;
+    static int s_upd_log = 0;
+    if (++s_upd_log <= 5) {
+        spidey_diag_log("[CGAME_UPD #%d] a0=%08X CurID=%d NextID=%d Scr=%08X\n",
+            s_upd_log, (uint32_t)saved_r4,
+            (int32_t)MEM_W(0x3270, S32(0x800E << 16)),
+            (int32_t)MEM_W(0x3274, S32(0x800E << 16)),
+            (uint32_t)MEM_W(0x327C, S32(0x800E << 16)));
+    }
+    // Enforce exact native 30Hz timestep (dt = 1/30s = 0x3D088889 -> g_DeltaTicks = 256 = 1.0 in 8.8 fixed-point)
+    // right before CGame::Update (FUN_80023ae0) reads 0x800FBF38, keeping physics/timers 100% authentic.
+    MEM_W(-0x40C8, S32(0x8010 << 16)) = 0x3D088889u;
+    MEM_W(-0x40C4, S32(0x8010 << 16)) = 2;
+    MEM_W(-0x40C0, S32(0x8010 << 16)) = 2;
+
+    // Inject unified SDL2 GameController + Keyboard input into Spider-Man g_PadState[0] (0x8010E3D0)
+    // Consume latched taps strictly once per 30Hz logic tick (never double-triggered across interpolated frames!).
+    MEM_B(0x3282, S32(0x800E << 16)) = 0; // Active controller port = 0
+    static uint16_t s_prev_spidey_btns = 0;
+    static float    s_prev_sx = 0.0f;
+    static float    s_prev_sy = 0.0f;
+
+    SpideyPadSnapshot snap = spidey_input_consume_snapshot(0);
+    uint16_t cur_btns = snap.buttons;
+    float fsx = snap.stick_x;
+    float fsy = snap.stick_y;
+    int8_t raw_x = snap.raw_x;
+    int8_t raw_y = snap.raw_y;
+
+    // Auto-confirm initial N64 hardware notices ("EXPANSION PAK FOUND" & "NO CONTROLLER PAK") in CurID == 39 so boot proceeds cleanly to logos/title screen
+    static int s_exp_frames = 0;
+    uint32_t cur_id = (uint32_t)MEM_W(0x3270, S32(0x800E << 16));
+    spidey_tod_update(cur_id);
+    if (cur_id == 39) {
+        s_exp_frames++;
+        if (s_exp_frames == 12 || s_exp_frames == 13 || s_exp_frames == 28 || s_exp_frames == 29) cur_btns |= 0x8000u;
+    }
+    // Optional automated test script (--autotest CLI flag only; never active during normal play)
+    if (g_spidey_autotest) {
+        static uint32_t s_at_id = 0xFFFFFFFFu;
+        static int s_at_cnt = 0;
+        if (cur_id != s_at_id) { s_at_id = cur_id; s_at_cnt = 0; }
+        s_at_cnt++;
+        if (cur_id == 6 && s_at_cnt >= 30 && (s_at_cnt % 25) == 0) cur_btns |= 0x1000u; // Skip splash -> Press Start
+        else if (cur_id == 2 && s_at_cnt >= 20 && (s_at_cnt % 25) == 0) cur_btns |= 0x1000u; // Press Start -> Main Menu
+        else if (cur_id == 3) {
+            // Stay on Main Menu briefly (for visual menu verification) before pressing A -> Difficulty
+            if (s_at_cnt == 110 || s_at_cnt == 145) cur_btns |= 0x8000u;
+        }
+        else if (cur_id == 33) {
+            // Difficulty Select -> Comic Intro
+            if (s_at_cnt == 35 || s_at_cnt == 70 || s_at_cnt == 105) cur_btns |= 0x8000u;
+        }
+        else if (cur_id == 22 || cur_id == 36) {
+            // Comic Intro: step through 6 distinct comic panels (press A every 50 ticks) so we visually verify EVERY panel!
+            if (s_at_cnt == 55 || s_at_cnt == 105 || s_at_cnt == 155 || s_at_cnt == 205 || s_at_cnt == 255) cur_btns |= 0x8000u;
+            // Then press B/Start after panel 6 to advance into Level 1
+            if (s_at_cnt == 310 || s_at_cnt == 330) cur_btns |= 0x1000u;
+            if (s_at_cnt == 320 || s_at_cnt == 340) cur_btns |= 0x4000u;
+        }
+        else if (cur_id == 15) {
+            // Level 1: watch intro flythrough for 120 ticks (4s), skip once, run in circle, pause briefly & unpause with A (Continue)!
+            if (s_at_cnt == 120) cur_btns |= 0x1000u;
+            else if (s_at_cnt == 210) cur_btns |= 0x1000u; // Pause
+            else if (s_at_cnt == 240) cur_btns |= 0x8000u; // Unpause via A (CONTINUE)
+            else if (s_at_cnt > 140) {
+                // Smooth circular analog stick movement to test 3D movement + camera interpolation
+                float ang = (s_at_cnt - 140) * 0.06f;
+                fsx = std::cos(ang);
+                fsy = std::sin(ang);
+                raw_x = static_cast<int8_t>(fsx * 80.0f);
+                raw_y = static_cast<int8_t>(fsy * 80.0f);
+            }
+        }
+    }
+
+    uint32_t pad0 = 0x8010E3D0u;
+    MEM_B(0x00, (int32_t)pad0) = 1; // Controller connected
+    MEM_B(0x01, (int32_t)pad0) = 1; // Controller plugged in (checked by FUN_800c6948)
+    uint32_t ux, uy, pux, puy;
+    std::memcpy(&ux,  &fsx, 4);
+    std::memcpy(&uy,  &fsy, 4);
+    std::memcpy(&pux, &s_prev_sx, 4);
+    std::memcpy(&puy, &s_prev_sy, 4);
+    uint32_t raw_packed = (static_cast<uint32_t>(cur_btns) << 16)
+                        | (static_cast<uint32_t>(static_cast<uint8_t>(raw_x)) << 8)
+                        | static_cast<uint32_t>(static_cast<uint8_t>(raw_y));
+    MEM_W(0x04, (int32_t)pad0) = (int32_t)ux;
+    MEM_W(0x08, (int32_t)pad0) = (int32_t)uy;
+    MEM_H(0x0C, (int32_t)pad0) = (int16_t)cur_btns;
+    MEM_H(0x0E, (int32_t)pad0) = (int16_t)s_prev_spidey_btns;
+    MEM_W(0x10, (int32_t)pad0) = (int32_t)raw_packed;
+    MEM_W(0x14, (int32_t)pad0) = (int32_t)pux;
+    MEM_W(0x18, (int32_t)pad0) = (int32_t)puy;
+    s_prev_spidey_btns = cur_btns;
+    s_prev_sx = fsx;
+    s_prev_sy = fsy;
+    ctx->r4 = saved_r4;
+}
+#include <thread>
+#include <chrono>

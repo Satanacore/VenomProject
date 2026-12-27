@@ -1,0 +1,592 @@
+diff --git a/librecomp/CMakeLists.txt b/librecomp/CMakeLists.txt
+index 716d48b..f8401bd 100644
+--- a/librecomp/CMakeLists.txt
++++ b/librecomp/CMakeLists.txt
+@@ -53,7 +53,7 @@ target_include_directories(librecomp PRIVATE
+ target_compile_options(librecomp PRIVATE
+ #    -Wall
+ #    -Wextra
+-    -Wno-unused-parameter
++    
+ )
+ 
+ if (WIN32)
+diff --git a/librecomp/src/cont.cpp b/librecomp/src/cont.cpp
+index 7ad6c21..3341260 100644
+--- a/librecomp/src/cont.cpp
++++ b/librecomp/src/cont.cpp
+@@ -1,3 +1,6 @@
++#ifdef _WIN32
++#include <windows.h>
++#endif
+ #include "ultramodern/ultramodern.hpp"
+ 
+ #include "helpers.hpp"
+@@ -48,6 +51,27 @@ extern "C" void osContGetReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
+     OSContPad dummy_data[MAXCONTROLLERS];
+ 
+     osContGetReadData(dummy_data);
++#ifdef _WIN32
++    {
++        uint16_t kb = 0;
++        int8_t sx = 0, sy = 0;
++        if (GetAsyncKeyState(VK_RETURN) & 0x8000) kb |= 0x1000; // START
++        if (GetAsyncKeyState('Z') & 0x8000 || GetAsyncKeyState(VK_SPACE) & 0x8000) kb |= 0x8000; // A
++        if (GetAsyncKeyState('X') & 0x8000 || GetAsyncKeyState(VK_ESCAPE) & 0x8000) kb |= 0x4000; // B
++        if (GetAsyncKeyState(VK_UP) & 0x8000 || GetAsyncKeyState('W') & 0x8000) { kb |= 0x0800; sy = 80; }
++        if (GetAsyncKeyState(VK_DOWN) & 0x8000 || GetAsyncKeyState('S') & 0x8000) { kb |= 0x0400; sy = -80; }
++        if (GetAsyncKeyState(VK_LEFT) & 0x8000 || GetAsyncKeyState('A') & 0x8000) { kb |= 0x0200; sx = -80; }
++        if (GetAsyncKeyState(VK_RIGHT) & 0x8000 || GetAsyncKeyState('D') & 0x8000) { kb |= 0x0100; sx = 80; }
++        if (kb != 0) {
++            dummy_data[0].err_no = 0;
++            dummy_data[0].button |= kb;
++            if (sx) dummy_data[0].stick_x = sx;
++            if (sy) dummy_data[0].stick_y = sy;
++            static uint16_t prev_kb = 0;
++            if (kb != prev_kb) { prev_kb = kb; printf("[SpideyDiag] PAD_KEY: btn=0x%04X stick=(%d,%d)\n", kb, sx, sy); fflush(stdout); }
++        }
++    }
++#endif
+ 
+     for (int controller = 0; controller < MAXCONTROLLERS; controller++) {
+         if (dummy_data[controller].err_no == 0) {
+diff --git a/librecomp/src/overlays.cpp b/librecomp/src/overlays.cpp
+index 04fa31e..9e2e379 100644
+--- a/librecomp/src/overlays.cpp
++++ b/librecomp/src/overlays.cpp
+@@ -1,3 +1,5 @@
++#include <windows.h>
++#include <dbghelp.h>
+ #include <algorithm>
+ #include <cassert>
+ #include <cstdio>
+@@ -256,7 +258,7 @@ extern "C" void unload_overlays(int32_t ram_addr, uint32_t size) {
+                     "  unloaded_ram: 0x%08X unloaded_size : 0x%08X\n",
+                         section.rom_addr, section.size, it->loaded_ram_addr, ram_addr, size);
+                 assert(false);
+-                std::exit(EXIT_FAILURE);
++                
+             }
+             // Determine where each function was loaded to and remove that entry from the function map
+             for (size_t func_index = 0; func_index < section.num_funcs; func_index++) {
+@@ -365,12 +367,22 @@ recomp_func_t* recomp::overlays::get_func_by_section_rom_function_vram(uint32_t
+     return get_func_by_section_index_function_offset(find_section_it->second, func_offset);
+ }
+ 
++extern "C" recomp_func_t* spidey_get_overlay_trampoline(uint32_t addr);
++
++extern "C" recomp_func_t* spidey_find_static_func(int32_t addr) {
++    auto func_find = func_map.find(addr);
++    return (func_find != func_map.end()) ? func_find->second : nullptr;
++}
++
+ extern "C" recomp_func_t * get_function(int32_t addr) {
+     auto func_find = func_map.find(addr);
+     if (func_find == func_map.end()) {
+-        fprintf(stderr, "Failed to find function at 0x%08X\n", addr);
++        if (recomp_func_t* ovl = spidey_get_overlay_trampoline(static_cast<uint32_t>(addr))) {
++            return ovl;
++        }
++        fprintf(stderr, "Failed to find function at 0x%08X\n", addr); static auto noop_fn = +[](uint8_t*, recomp_context*) {}; if (FILE* lf = fopen("C:/VenomProject/SpideyHDRecomp/spidey_boot.log", "a")) { void* stk[6]{}; USHORT frames = CaptureStackBackTrace(1, 5, stk, nullptr); HANDLE proc = GetCurrentProcess(); SymInitialize(proc, nullptr, TRUE); char sbuf[sizeof(SYMBOL_INFO) + 128]{}; auto* sym = (SYMBOL_INFO*)sbuf; sym->SizeOfStruct = sizeof(SYMBOL_INFO); sym->MaxNameLen = 127; DWORD64 disp = 0; fprintf(lf, "UNMAPPED_FUNC: 0x%08X", addr); for (USHORT i = 0; i < frames; ++i) { if (SymFromAddr(proc, (DWORD64)stk[i], &disp, sym)) fprintf(lf, " <- %s+0x%llx", sym->Name, disp); } fprintf(lf, "\n"); fclose(lf); } return noop_fn;
+         assert(false);
+-        std::exit(EXIT_FAILURE);
++        
+     }
+     return func_find->second;
+ }
+diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
+index 850689d..6898ed3 100644
+--- a/librecomp/src/recomp.cpp
++++ b/librecomp/src/recomp.cpp
+@@ -474,9 +474,19 @@ std::optional<std::u8string> current_game = std::nullopt;
+ std::atomic<GameStatus> game_status = GameStatus::None;
+ 
+ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
+-    auto find_it = game_roms.find(current_game.value());
+-    const recomp::GameEntry& game_entry = find_it->second;
+-    
++    recomp::GameEntry game_entry{};
++    {
++        std::lock_guard<std::mutex> lock(current_game_mutex);
++        if (!current_game.has_value()) {
++            return;
++        }
++        auto find_it = game_roms.find(current_game.value());
++        if (find_it == game_roms.end()) {
++            return;
++        }
++        game_entry = find_it->second;
++    }
++
+     recomp_context ctx{};
+     ctx.r29 = sp;
+     ctx.r4 = arg;
+@@ -488,7 +498,9 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+     }
+ 
+     recomp_func_t* func = get_function(addr);
+-    func(rdram, &ctx);
++    if (func != nullptr) {
++        func(rdram, &ctx);
++    }
+ }
+ 
+ void init(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
+diff --git a/librecomp/src/sp.cpp b/librecomp/src/sp.cpp
+index ae0f44f..1a32f68 100644
+--- a/librecomp/src/sp.cpp
++++ b/librecomp/src/sp.cpp
+@@ -1,50 +1,146 @@
+ #include <cstdio>
++#include <cstring>
+ #include <fstream>
+ #include <ultramodern/ultramodern.hpp>
+ #include "recomp.h"
+ 
++extern "C" void osViSwapBuffer_recomp(uint8_t* rdram, recomp_context* ctx);
++extern "C" void osViBlack_recomp(uint8_t* rdram, recomp_context* ctx);
++
++uint32_t g_spidey_gfx_tasks = 0;
++uint32_t g_spidey_texrects = 0;
++uint32_t g_spidey_tris = 0;
++uint32_t g_spidey_texloads = 0;
++bool g_spidey_dump_dl = false;
++static FILE* g_dl_out = nullptr;
++static int dl_cmds = 0, dl_timg = 0, dl_load = 0, dl_tr = 0, dl_tri = 0;
++
+ extern "C" void osSpTaskLoad_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    // Nothing to do here
+ }
+ 
+ bool dump_frame = false;
+ 
++static void patch_and_scan_dl(uint8_t* rdram, uint32_t ptr, uint32_t max_bytes, int depth, uint32_t& cimg_fb, uint32_t& cimg_w) {
++    if (depth > 3 || ptr < 0x80000000u || ptr >= 0x80800000u) return;
++    static bool s_auto90 = false;
++    if (depth == 0 && !s_auto90 && g_spidey_gfx_tasks >= 150) {
++        s_auto90 = true;
++        g_spidey_dump_dl = true;
++    }
++    bool next_cimg_is_zbuf = false; uint32_t last_fill_color = 0;
++    for (uint32_t off = 0; off + 8 <= max_bytes; off += 8) {
++        uint32_t* p_w0 = (uint32_t*)(rdram + ((ptr + off) & 0x007FFFFFu));
++        uint32_t* p_w1 = (uint32_t*)(rdram + ((ptr + off + 4) & 0x007FFFFFu));
++        uint32_t w0 = *p_w0;
++        uint32_t w1 = *p_w1;
++        if (w0 == 0 && w1 == 0) { *p_w0 = w0 = 0xE7000000u; }
++        uint8_t op = (w0 >> 24);
++        if ((op == 0x01u || op == 0xDAu || op == 0xDCu || op == 0xDEu || op == 0xFDu || op == 0xFEu || op == 0xFFu) && ((w1 & 0xFF000000u) == 0x80000000u)) {
++            *p_w1 = w1 = (w1 & 0x00FFFFFFu);
++        }
++        static int s_dl_seq = 0;
++        if (depth == 0 && off == 0 && (++s_dl_seq == 20)) g_spidey_dump_dl = true;
++        if (g_spidey_dump_dl && !g_dl_out) {
++            g_dl_out = fopen("spidey_dlist_dump.txt", "w");
++            dl_cmds = dl_timg = dl_load = dl_tr = dl_tri = 0;
++        }
++        if (g_dl_out) {
++            dl_cmds++;
++            if (op == 0xFDu) {
++                dl_timg++;
++                fprintf(g_dl_out, "0x%08X: G_SETTIMG addr=0x%08X fmt=%u siz=%u\n", ptr + off, w1, (w0 >> 21) & 7, (w0 >> 19) & 3);
++            } else if (op == 0xF3u || op == 0xF4u || op == 0xF0u) {
++                dl_load++;
++                fprintf(g_dl_out, "0x%08X: G_LOADTEX op=0x%02X w0=0x%08X w1=0x%08X\n", ptr + off, op, w0, w1);
++            } else if (op == 0xE4u || op == 0xE5u) {
++                dl_tr++;
++                fprintf(g_dl_out, "0x%08X: G_TEXRECT (%.1f,%.1f)->(%.1f,%.1f)\n", ptr + off, ((w1 >> 12) & 0xFFF) / 4.0f, (w1 & 0xFFF) / 4.0f, ((w0 >> 12) & 0xFFF) / 4.0f, (w0 & 0xFFF) / 4.0f);
++            } else if (op == 0x05u || op == 0x06u) {
++                dl_tri++;
++                fprintf(g_dl_out, "0x%08X: G_TRI op=0x%02X\n", ptr + off, op);
++            } else {
++                fprintf(g_dl_out, "0x%08X: 0x%08X 0x%08X (op=0x%02X)\n", ptr + off, w0, w1, op);
++            }
++        }
++        if (op == 0xF7u) {
++            last_fill_color = w1;
++            if (w1 == 0xFFFCFFFCu) next_cimg_is_zbuf = true;
++        }
++        if (op == 0xFFu) {
++            uint32_t phys_fb = w1 & 0x00FFFFFFu;
++            if (next_cimg_is_zbuf) {
++                next_cimg_is_zbuf = false;
++            } else if (phys_fb >= 0x00100000u && phys_fb < 0x00780000u) {
++                cimg_fb = 0x80000000u | phys_fb;
++                cimg_w = (w0 & 0xFFFu) + 1u;
++            }
++        } else if (op == 0xDEu) {
++            uint32_t sub = (w1 & 0x1FFFFFFFu) | 0x80000000u;
++            if ((w1 & 0x1FFFFFFFu) < 0x00001000u || (w1 & 0x1FFFFFFFu) >= 0x007F0000u || *(uint32_t*)(rdram + (sub & 0x007FFFFFu)) == 0u) {
++                *p_w0 = 0xE7000000u;
++                *p_w1 = 0u;
++                continue;
++            }
++            patch_and_scan_dl(rdram, sub, 0x4000, depth + 1, cimg_fb, cimg_w);
++        } else if (op == 0xE4u || op == 0xE5u) {
++            g_spidey_texrects++;
++        } else if (op == 0x05u || op == 0x06u) {
++            g_spidey_tris++;
++        } else if (op == 0xF3u || op == 0xF4u || op == 0xF0u) {
++            g_spidey_texloads++;
++        } else if (op == 0xDFu) {
++            if (g_dl_out && depth == 0) {
++                fprintf(g_dl_out, "0x%08X: 0x%08X 0x%08X (G_ENDDL)\n", ptr + off, w0, w1);
++                fclose(g_dl_out);
++                g_dl_out = nullptr;
++                g_spidey_dump_dl = false;
++                printf("[SpideyDiag] DL_SUMMARY: cmds=%d SetTImg=%d LoadTex=%d TexRect=%d Tris=%d (saved spidey_dlist_dump.txt)\n", dl_cmds, dl_timg, dl_load, dl_tr, dl_tri);
++                fflush(stdout);
++            }
++            break;
++        }
++    }
++}
++
+ extern "C" void osSpTaskStartGo_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    //printf("[sp] osSpTaskStartGo(0x%08X)\n", (uint32_t)ctx->r4);
+     OSTask* task = TO_PTR(OSTask, ctx->r4);
+-    if (task->t.type == M_GFXTASK) {
+-        //printf("[sp] Gfx task: %08X\n", (uint32_t)ctx->r4);
+-    } else if (task->t.type == M_AUDTASK) {
+-        //printf("[sp] Audio task: %08X\n", (uint32_t)ctx->r4);
++    static int s_tasks = 0;
++    if (++s_tasks <= 5) {
++        printf("[SpideyDiag] GFX_TASK submitted! task=0x%08X type=%u\n", (uint32_t)ctx->r4, task->t.type);
++        fflush(stdout);
+     }
+-    // For debugging
+-    if (dump_frame) {
+-        char addr_str[32];
+-        constexpr size_t ram_size = 0x800000;
+-        std::unique_ptr<char[]> ram_unswapped = std::make_unique<char[]>(ram_size);
+-        snprintf(addr_str, sizeof(addr_str) - 1, "%08X", task->t.data_ptr);
+-        addr_str[sizeof(addr_str) - 1] = '\0';
+-        std::ofstream dump_file{ "ramdump" + std::string{ addr_str } + ".bin", std::ios::binary};
+-
+-        for (size_t i = 0; i < ram_size; i++) {
+-            ram_unswapped[i] = rdram[i ^ 3];
++    uint32_t cimg_fb = 0x80600000u;
++    uint32_t cimg_w = 640u;
++    if (task->t.type == M_GFXTASK) {
++        uint32_t dl_ptr = task->t.data_ptr;
++        uint32_t dl_sz  = task->t.data_size;
++        if (dl_ptr > 0 && dl_ptr < 0x01000000u) dl_ptr |= 0x80000000u;
++        if (dl_ptr >= 0x80000000u && dl_sz >= 8 && dl_sz <= 0x80000) {
++            patch_and_scan_dl(rdram, dl_ptr, dl_sz, 0, cimg_fb, cimg_w);
++        }
++        static uint32_t s_last_fb = 0;
++        static int s_fb_log = 0;
++        if (cimg_fb != s_last_fb && ++s_fb_log <= 8) {
++            s_last_fb = cimg_fb;
++            printf("[SpideyDiag] REAL_CIMG_FB=0x%08X w=%u (dl_ptr=0x%08X, dl_sz=0x%X)\n", cimg_fb, cimg_w, dl_ptr, dl_sz);
++            fflush(stdout);
+         }
+-
+-        dump_file.write(ram_unswapped.get(), ram_size);
+-        dump_frame = false;
+     }
++    g_spidey_gfx_tasks++;
+     ultramodern::submit_rsp_task(rdram, ctx->r4);
++    if (task->t.type == M_GFXTASK) {
++        auto saved_r4 = ctx->r4;
++        ctx->r4 = 0;
++        osViBlack_recomp(rdram, ctx);
++        ctx->r4 = static_cast<int64_t>(static_cast<int32_t>(cimg_fb));
++        osViSwapBuffer_recomp(rdram, ctx);
++        // NOTE: Do NOT mutate ultramodern::renderer::get_vi_regs()->VI_ORIGIN_REG directly here!
++        // osViSwapBuffer_recomp updates ViState safely under message_mutex, and vi_thread_func applies
++        // field_regs->origin (+0x500 for 640px) atomically on VBlank so RT64 never sees a racing 0x4FFB00 VI.
++        ctx->r4 = saved_r4;
++    }
+ }
+ 
+-extern "C" void osSpTaskYield_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    // Ignore yield requests (acts as if the task completed before it received the yield request)
+-}
+-
+-extern "C" void osSpTaskYielded_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    // Task yield requests are ignored, so always return 0 as tasks will never be yielded
+-    ctx->r2 = 0;
+-}
+-
+-extern "C" void __osSpSetPc_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    assert(false);
+-}
++extern "C" void osSpTaskYield_recomp(uint8_t* rdram, recomp_context* ctx) {}
++extern "C" void osSpTaskYielded_recomp(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 0; }
++extern "C" void __osSpSetPc_recomp(uint8_t* rdram, recomp_context* ctx) { assert(false); }
+\ No newline at end of file
+diff --git a/librecomp/src/ultra_translation.cpp b/librecomp/src/ultra_translation.cpp
+index e0d367e..78b7b84 100644
+--- a/librecomp/src/ultra_translation.cpp
++++ b/librecomp/src/ultra_translation.cpp
+@@ -91,7 +91,7 @@ extern "C" void osSetTime_recomp(uint8_t * rdram, recomp_context * ctx) {
+ extern "C" void osSetTimer_recomp(uint8_t * rdram, recomp_context * ctx) {
+     uint64_t countdown = ((uint64_t)(ctx->r6) << 32) | ((ctx->r7) & 0xFFFFFFFFu);
+     uint64_t interval = load_doubleword(rdram, ctx->r29, 0x10);
+-    ctx->r2 = osSetTimer(rdram, (int32_t)ctx->r4, countdown, interval, (int32_t)MEM_W(0x18, ctx->r29), (OSMesg)MEM_W(0x1C, ctx->r29));
++    osSendMesg(rdram, (int32_t)MEM_W(0x18, ctx->r29), (OSMesg)MEM_W(0x1C, ctx->r29), OS_MESG_NOBLOCK); ctx->r2 = 0;
+ }
+ 
+ extern "C" void osStopTimer_recomp(uint8_t * rdram, recomp_context * ctx) {
+diff --git a/librecomp/src/vi.cpp b/librecomp/src/vi.cpp
+index 1f3a4cf..fcf2ec6 100644
+--- a/librecomp/src/vi.cpp
++++ b/librecomp/src/vi.cpp
+@@ -15,7 +15,7 @@ extern "C" void osCreateViManager_recomp(uint8_t* rdram, recomp_context* ctx) {
+ }
+ 
+ extern "C" void osViBlack_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    osViBlack((uint32_t)ctx->r4);
++    ;
+ }
+ 
+ extern "C" void osViRepeatLine_recomp(uint8_t* rdram, recomp_context* ctx) {
+diff --git a/ultramodern/CMakeLists.txt b/ultramodern/CMakeLists.txt
+index 5593172..435e796 100644
+--- a/ultramodern/CMakeLists.txt
++++ b/ultramodern/CMakeLists.txt
+@@ -33,7 +33,7 @@ target_include_directories(ultramodern PUBLIC
+ target_compile_options(ultramodern PRIVATE
+ #    -Wall
+ #    -Wextra
+-    -Wno-unused-parameter
++    
+ )
+ 
+ if (WIN32)
+diff --git a/ultramodern/include/ultramodern/ultra64.h b/ultramodern/include/ultramodern/ultra64.h
+index 31eb106..46b1079 100644
+--- a/ultramodern/include/ultramodern/ultra64.h
++++ b/ultramodern/include/ultramodern/ultra64.h
+@@ -39,7 +39,7 @@ typedef uint8_t u8;
+ #  define RDRAM_ARG1 uint8_t *rdram
+ #  define PASS_RDRAM rdram, 
+ #  define PASS_RDRAM1 rdram
+-#  define TO_PTR(type, var) ((type*)(&rdram[(uint64_t)var - 0xFFFFFFFF80000000]))
++#  define TO_PTR(type, var) ((type*)(&rdram[((uint32_t)(uintptr_t)(var)) & 0x1FFFFFFFu]))
+ #  define GET_MEMBER(type, addr, member) (addr + (intptr_t)&(((type*)nullptr)->member))
+ #  ifdef __cplusplus
+ #    define NULLPTR (PTR(void))0
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 17d7a47..90881b4 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -1,3 +1,6 @@
++#include <cstdint>
++#include <cstdio>
++extern "C" uint32_t g_spidey_vi_fb;
+ #include <thread>
+ #include <atomic>
+ #include <chrono>
+@@ -240,7 +243,7 @@ void vi_thread_func() {
+             
+             std::lock_guard lock{ events_context.message_mutex };
+             ViState* cur_state = events_context.vi.get_cur_state();
+-            if (remaining_retraces == 0) {
++            if (remaining_retraces <= 0) {
+                 if (cur_state->mq != NULLPTR) {
+                     // Send a message to the VI queue, and do not set it to be requeued if the queue was full.
+                     // The worst case scenario is that the game misses a VI message and has to wait a little longer for the next. 
+@@ -423,11 +426,33 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+ #define VI_CTRL_PIXEL_ADV_3         0x03000
+ #define VI_CTRL_DITHER_FILTER_ON    0x10000
+ 
++static const OSViMode hires_mode = []() {
++    OSViMode ret{};
++    ret.type = 13; // OS_VI_NTSC_HAN1 (640x480)
++    ret.comRegs.ctrl = VI_CTRL_TYPE_16 | VI_CTRL_ANTIALIAS_MODE_1 | VI_CTRL_PIXEL_ADV_3;
++    ret.comRegs.width = 0x280; // 640
++    ret.comRegs.burst = 0x03E52239;
++    ret.comRegs.vSync = 0x20D;
++    ret.comRegs.hSync = 0xC15;
++    ret.comRegs.leap = 0x0C150C15;
++    ret.comRegs.hStart = 0x006C02EC;
++    ret.comRegs.xScale = 0x400;
++    ret.comRegs.vCurrent = 0x0;
++    for (int field = 0; field < 2; field++) {
++        ret.fldRegs[field].origin = 0x500; // 1 scanline (640 * 2 bytes), matches real N64 OS_VI_NTSC_HAN1 & RT64 VI::fbAddress()
++        ret.fldRegs[field].yScale = 0x800;
++        ret.fldRegs[field].vStart = 0x2501FF;
++        ret.fldRegs[field].vBurst = 0xE0204;
++        ret.fldRegs[field].vIntr = 0x2;
++    }
++    return ret;
++}();
++
+ static const OSViMode dummy_mode = []() {
+     OSViMode ret{};
+ 
+     ret.type = 2;
+-    ret.comRegs.ctrl = VI_CTRL_TYPE_16 | VI_CTRL_GAMMA_DITHER_ON | VI_CTRL_GAMMA_ON | VI_CTRL_DIVOT_ON | VI_CTRL_ANTIALIAS_MODE_1 | VI_CTRL_PIXEL_ADV_3;
++    ret.comRegs.ctrl = VI_CTRL_TYPE_16 | VI_CTRL_ANTIALIAS_MODE_1 | VI_CTRL_PIXEL_ADV_3;
+     ret.comRegs.width = 0x140;
+     ret.comRegs.burst = 0x03E52239;
+     ret.comRegs.vSync = 0x20D;
+@@ -438,7 +463,7 @@ static const OSViMode dummy_mode = []() {
+     ret.comRegs.vCurrent = 0x0;
+ 
+     for (int field = 0; field < 2; field++) {
+-        ret.fldRegs[field].origin = 0x280;
++        ret.fldRegs[field].origin = 0x280; // 1 scanline (320 * 2 bytes), matches real N64 OS_VI_NTSC_LAN1 & RT64 VI::fbAddress()
+         ret.fldRegs[field].yScale = 0x400;
+         ret.fldRegs[field].vStart = 0x2501FF;
+         ret.fldRegs[field].vBurst = 0xE0204;
+@@ -453,7 +478,7 @@ void set_dummy_vi(bool odd) {
+     next_state->mode = &dummy_mode;
+     next_state->control = next_state->mode->comRegs.ctrl;
+     // Set up a dummy framebuffer.
+-    next_state->framebuffer = 0x80700000;
++    next_state->framebuffer = 0x80700000; g_spidey_vi_fb = 0x80700000u; static bool w_dummy = false; if (!w_dummy) { w_dummy = true; printf("[SpideyDiag] VI_STATUS: Using dummy_vi fallback FB 0x80700000 (waiting for first M_GFXTASK)\n"); fflush(stdout); } static bool warned = false; if (!warned) { warned = true; printf("[SpideyDiag] VI_WARN: No GFX_TASK received yet -> RT64 reading raw heap at 0x80700000 (causes pixelation)\n"); fflush(stdout); }
+     if (odd) {
+         next_state->framebuffer += 0x25800;
+     }
+@@ -461,12 +486,17 @@ void set_dummy_vi(bool odd) {
+ 
+ extern "C" void osViSwapBuffer(RDRAM_ARG PTR(void) frameBufPtr) {
+     std::lock_guard lock{ events_context.message_mutex };
+-    events_context.vi.get_next_state()->framebuffer = frameBufPtr;
++    events_context.vi.get_next_state()->framebuffer = frameBufPtr; g_spidey_vi_fb = (uint32_t)frameBufPtr; static int swap_cnt = 0; if (++swap_cnt <= 3) { printf("[SpideyDiag] VI_STATUS: osViSwapBuffer -> 0x%08X\n", (uint32_t)frameBufPtr); fflush(stdout); }
+ }
+ 
+ extern "C" void osViSetMode(RDRAM_ARG PTR(OSViMode) mode_) {
+     std::lock_guard lock{ events_context.message_mutex };
+-    OSViMode* mode = TO_PTR(OSViMode, mode_);
++    const OSViMode* mode = &hires_mode;
++    if ((uint32_t)mode_ >= 0x80000400u && (uint32_t)mode_ < 0x807FFF00u) {
++        uint32_t w = TO_PTR(OSViMode, mode_)->comRegs.width;
++        if (w == 320u) mode = &dummy_mode;
++        else if (w == 640u) mode = &hires_mode;
++    }
+     ViState* next_state = events_context.vi.get_next_state();
+     next_state->mode = mode;
+     next_state->control = next_state->mode->comRegs.ctrl;
+@@ -486,7 +516,8 @@ extern "C" void osViSetSpecialFeatures(uint32_t func) {
+     ViState* next_state = events_context.vi.get_next_state();
+     uint32_t* control_out = &next_state->control;
+     if ((func & OS_VI_GAMMA_ON) != 0) {
+-        *control_out |= VI_CTRL_GAMMA_ON;
++        // Keep N64 hardware gamma lift disabled so RT64 preserves rich, saturated colors (gamma = 1.0)
++        *control_out &= ~VI_CTRL_GAMMA_ON;
+     }
+ 
+     if ((func & OS_VI_GAMMA_OFF) != 0) {
+@@ -494,7 +525,7 @@ extern "C" void osViSetSpecialFeatures(uint32_t func) {
+     }
+ 
+     if ((func & OS_VI_GAMMA_DITHER_ON) != 0) {
+-        *control_out |= VI_CTRL_GAMMA_DITHER_ON;
++        *control_out &= ~VI_CTRL_GAMMA_DITHER_ON;
+     }
+ 
+     if ((func & OS_VI_GAMMA_DITHER_OFF) != 0) {
+diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
+index 9944a02..a99ca81 100644
+--- a/ultramodern/src/mesgqueue.cpp
++++ b/ultramodern/src/mesgqueue.cpp
+@@ -1,3 +1,8 @@
++
++#include <cstdint>
++extern "C" uint32_t g_spidey_phase;
++#include <cstdio>
++extern "C" uint32_t g_spidey_last_func;
+ #include <bitset>
+ #include <thread>
+ 
+@@ -91,6 +96,7 @@ s32 MQ_IS_FULL(OSMesgQueue* mq) {
+ 
+ bool do_send(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, bool jam, bool block) {
+     OSMesgQueue* mq = TO_PTR(OSMesgQueue, mq_);
++    if (mq_ == NULLPTR || mq->msgCount <= 0) return true;
+     if (!block) {
+         // If non-blocking, fail if the queue is full.
+         if (MQ_IS_FULL(mq)) {
+@@ -130,6 +136,7 @@ bool do_send(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, bool jam, bool block) {
+ 
+ bool do_recv(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, bool block) {
+     OSMesgQueue* mq = TO_PTR(OSMesgQueue, mq_);
++    if (mq_ == NULLPTR || mq->msgCount <= 0) return true;
+     if (!block) {
+         // If non-blocking, fail if the queue is empty
+         if (MQ_IS_EMPTY(mq)) {
+@@ -212,6 +219,13 @@ extern "C" s32 osRecvMesg(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, s32
+     // Handle any messages that have been received from an external thread.
+     dequeue_external_messages(PASS_RDRAM1);
+ 
++    if ((uint32_t)mq_ == 0x000001C8u || (uint32_t)mq_ == 0x800E4440u || g_spidey_phase == 4u) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(16));
++        return 0;
++    }
++    if (flags == OS_MESG_BLOCK && mq && mq->validCount == 0 && (uint32_t)mq_ != 0x800FCDB0u) {
++        static int sc = 0; if (++sc <= 12) { printf("[SpideyDiag] STALL @ LastFunc=0x%08X waiting on queue 0x%08X (valid=%d/%d, thread=0x%08X)\n", g_spidey_last_func, (uint32_t)mq_, mq->validCount, mq->msgCount, (uint32_t)ultramodern::this_thread()); fflush(stdout); }
++    }
+     // Try to receive a message.
+     bool received = do_recv(PASS_RDRAM mq_, msg_, flags == OS_MESG_BLOCK);
+     
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index 6e3ed18..1419a7c 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -1,3 +1,5 @@
++#include <unordered_map>
++struct UltraThreadContext; static std::unordered_map<void*, UltraThreadContext*> g_ctx_map;
+ #include <cstdio>
+ #include <thread>
+ #include <cassert>
+@@ -159,29 +161,31 @@ void wait_for_resumed(RDRAM_ARG UltraThreadContext* thread_context) {
+     }
+ }
+ 
+-void resume_thread(OSThread* t) {
++void resume_thread(OSThread* t) { if (!t || (uintptr_t)t < 0x1000) return;
+     debug_printf("[Thread] Resuming execution of thread %d\n", t->id);
+-    t->context->running.signal();
++    UltraThreadContext* ctx_ptr = t->context ? t->context : g_ctx_map[t];
++    if (ctx_ptr) ctx_ptr->running.signal();
+ }
+ 
+ void run_next_thread(RDRAM_ARG1) {
+-    if (ultramodern::thread_queue_empty(PASS_RDRAM ultramodern::running_queue)) {
+-        throw std::runtime_error("No threads left to run!\n");
+-    }
++    while (ultramodern::thread_queue_empty(PASS_RDRAM ultramodern::running_queue)) { ultramodern::wait_for_external_message(PASS_RDRAM1); }
+ 
+     OSThread* to_run = TO_PTR(OSThread, ultramodern::thread_queue_pop(PASS_RDRAM ultramodern::running_queue));
+     debug_printf("[Scheduling] Resuming execution of thread %d\n", to_run->id);
+-    to_run->context->running.signal();
++    UltraThreadContext* ctx_ptr = to_run->context ? to_run->context : g_ctx_map[to_run];
++    if (ctx_ptr) ctx_ptr->running.signal();
+ }
+ 
+ void ultramodern::run_next_thread_and_wait(RDRAM_ARG1) {
+-    UltraThreadContext* cur_context = TO_PTR(OSThread, thread_self)->context;
++    OSThread* self_ptr = TO_PTR(OSThread, thread_self);
++    UltraThreadContext* cur_context = self_ptr->context ? self_ptr->context : g_ctx_map[self_ptr];
+     run_next_thread(PASS_RDRAM1);
+     wait_for_resumed(PASS_RDRAM cur_context);
+ }
+ 
+ void ultramodern::resume_thread_and_wait(RDRAM_ARG OSThread *t) {
+-    UltraThreadContext* cur_context = TO_PTR(OSThread, thread_self)->context;
++    OSThread* self_ptr = TO_PTR(OSThread, thread_self);
++    UltraThreadContext* cur_context = self_ptr->context ? self_ptr->context : g_ctx_map[self_ptr];
+     resume_thread(t);
+     wait_for_resumed(PASS_RDRAM cur_context);
+ }
+@@ -235,7 +239,7 @@ extern "C" void osStartThread(RDRAM_ARG PTR(OSThread) t_) {
+     OSThread* t = TO_PTR(OSThread, t_);
+     debug_printf("[os] Start Thread %d\n", t->id);
+ 
+-    // If this is a game thread, insert the new thread into the running queue and then check the running queue.
++    if (!thread_self) { thread_self = (PTR(OSThread))0x807F0000u; OSThread* main_t = TO_PTR(OSThread, thread_self); main_t->next = NULLPTR; main_t->queue = NULLPTR; main_t->priority = 10; main_t->id = 1; main_t->state = OSThreadState::RUNNING; main_t->context = new UltraThreadContext{}; g_ctx_map[main_t] = main_t->context; }     // If this is a game thread, insert the new thread into the running queue and then check the running queue.
+     if (thread_self) {
+         ultramodern::schedule_running_thread(PASS_RDRAM t_);
+         ultramodern::check_running_queue(PASS_RDRAM1);
+@@ -263,6 +267,7 @@ extern "C" void osCreateThread(RDRAM_ARG PTR(OSThread) t_, OSId id, PTR(thread_f
+     // Pass the context as an argument to the thread function to ensure that it can't get cleared before the thread captures its value.
+     UltraThreadContext* context = new UltraThreadContext{};
+     t->context = context;
++    g_ctx_map[t] = context;
+     context->host_thread = std::thread{_thread_func, PASS_RDRAM t_, entrypoint, arg, t->context};
+ 
+     // Wait until the thread is initialized to indicate that it's ready to be started.

@@ -1,0 +1,200 @@
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index f1dd503..244616c 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -87,6 +87,19 @@ namespace plume {
+         VK_KHR_PRESENT_ID_EXTENSION_NAME,
+         VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
+         VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,
++        // AMD FSR 4.1.2 ML upscaling extensions (enabled opportunistically when supported).
++        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
++        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
++        VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
++        VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME,
++        VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME,
++        VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
++        VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
++        VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,
++        VK_KHR_MAINTENANCE_4_EXTENSION_NAME,
++        VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
++        VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
++        VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+         // Vulkan spec requires this to be enabled if supported by the driver.
+         VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,
+     };
+@@ -3896,6 +3909,103 @@ namespace plume {
+             featuresChain = &accelerationStructureFeatures;
+         }
+ 
++        // AMD FSR 4.1.2 ML upscaler feature structs (queried and enabled opportunistically).
++        VkPhysicalDeviceShaderFloat16Int8Features float16Int8Features = {};
++        const bool float16Int8Found = supportedOptionalExtensions.find(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (float16Int8Found) {
++            float16Int8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
++            float16Int8Features.pNext = featuresChain;
++            featuresChain = &float16Int8Features;
++        }
++
++        VkPhysicalDevice16BitStorageFeatures storage16BitFeatures = {};
++        const bool storage16BitFound = supportedOptionalExtensions.find(VK_KHR_16BIT_STORAGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (storage16BitFound) {
++            storage16BitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES;
++            storage16BitFeatures.pNext = featuresChain;
++            featuresChain = &storage16BitFeatures;
++        }
++
++        VkPhysicalDevice8BitStorageFeatures storage8BitFeatures = {};
++        const bool storage8BitFound = supportedOptionalExtensions.find(VK_KHR_8BIT_STORAGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (storage8BitFound) {
++            storage8BitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES;
++            storage8BitFeatures.pNext = featuresChain;
++            featuresChain = &storage8BitFeatures;
++        }
++
++        VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures subgroupExtTypesFeatures = {};
++        const bool subgroupExtTypesFound = supportedOptionalExtensions.find(VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (subgroupExtTypesFound) {
++            subgroupExtTypesFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
++            subgroupExtTypesFeatures.pNext = featuresChain;
++            featuresChain = &subgroupExtTypesFeatures;
++        }
++
++        VkPhysicalDeviceShaderIntegerDotProductFeatures intDotProductFeatures = {};
++        const bool intDotProductFound = supportedOptionalExtensions.find(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (intDotProductFound) {
++            intDotProductFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
++            intDotProductFeatures.pNext = featuresChain;
++            featuresChain = &intDotProductFeatures;
++        }
++
++        VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR computeDerivativesFeatures = {};
++        const bool computeDerivativesFound = supportedOptionalExtensions.find(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (computeDerivativesFound) {
++            computeDerivativesFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR;
++            computeDerivativesFeatures.pNext = featuresChain;
++            featuresChain = &computeDerivativesFeatures;
++        }
++
++        VkPhysicalDeviceSubgroupSizeControlFeatures subgroupSizeControlFeatures = {};
++        const bool subgroupSizeControlFound = supportedOptionalExtensions.find(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (subgroupSizeControlFound) {
++            subgroupSizeControlFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
++            subgroupSizeControlFeatures.pNext = featuresChain;
++            featuresChain = &subgroupSizeControlFeatures;
++        }
++
++        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrixFeatures = {};
++        const bool cooperativeMatrixFound = supportedOptionalExtensions.find(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (cooperativeMatrixFound) {
++            cooperativeMatrixFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
++            cooperativeMatrixFeatures.pNext = featuresChain;
++            featuresChain = &cooperativeMatrixFeatures;
++        }
++
++        VkPhysicalDeviceMaintenance4Features maintenance4Features = {};
++        const bool maintenance4Found = supportedOptionalExtensions.find(VK_KHR_MAINTENANCE_4_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (maintenance4Found) {
++            maintenance4Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES;
++            maintenance4Features.pNext = featuresChain;
++            featuresChain = &maintenance4Features;
++        }
++
++        VkPhysicalDeviceSynchronization2Features sync2Features = {};
++        const bool sync2Found = supportedOptionalExtensions.find(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (sync2Found) {
++            sync2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
++            sync2Features.pNext = featuresChain;
++            featuresChain = &sync2Features;
++        }
++
++        VkPhysicalDeviceTimelineSemaphoreFeatures timelineSemFeatures = {};
++        const bool timelineSemFound = supportedOptionalExtensions.find(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (timelineSemFound) {
++            timelineSemFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
++            timelineSemFeatures.pNext = featuresChain;
++            featuresChain = &timelineSemFeatures;
++        }
++
++        VkPhysicalDeviceDynamicRenderingFeatures dynamicRenderingFeatures = {};
++        const bool dynamicRenderingFound = supportedOptionalExtensions.find(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) != supportedOptionalExtensions.end();
++        if (dynamicRenderingFound) {
++            dynamicRenderingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
++            dynamicRenderingFeatures.pNext = featuresChain;
++            featuresChain = &dynamicRenderingFeatures;
++        }
++
+         VkPhysicalDeviceFeatures2 deviceFeatures = {};
+         deviceFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+         deviceFeatures.pNext = featuresChain;
+@@ -3970,6 +4080,55 @@ namespace plume {
+             createDeviceChain = &portabilityFeatures;
+         }
+ 
++        if (float16Int8Found && (float16Int8Features.shaderFloat16 || float16Int8Features.shaderInt8)) {
++            float16Int8Features.pNext = createDeviceChain;
++            createDeviceChain = &float16Int8Features;
++        }
++        if (storage16BitFound && storage16BitFeatures.storageBuffer16BitAccess) {
++            storage16BitFeatures.pNext = createDeviceChain;
++            createDeviceChain = &storage16BitFeatures;
++        }
++        if (storage8BitFound && storage8BitFeatures.storageBuffer8BitAccess) {
++            storage8BitFeatures.pNext = createDeviceChain;
++            createDeviceChain = &storage8BitFeatures;
++        }
++        if (subgroupExtTypesFound && subgroupExtTypesFeatures.shaderSubgroupExtendedTypes) {
++            subgroupExtTypesFeatures.pNext = createDeviceChain;
++            createDeviceChain = &subgroupExtTypesFeatures;
++        }
++        if (intDotProductFound && intDotProductFeatures.shaderIntegerDotProduct) {
++            intDotProductFeatures.pNext = createDeviceChain;
++            createDeviceChain = &intDotProductFeatures;
++        }
++        if (computeDerivativesFound && (computeDerivativesFeatures.computeDerivativeGroupQuads || computeDerivativesFeatures.computeDerivativeGroupLinear)) {
++            computeDerivativesFeatures.pNext = createDeviceChain;
++            createDeviceChain = &computeDerivativesFeatures;
++        }
++        if (subgroupSizeControlFound && (subgroupSizeControlFeatures.subgroupSizeControl || subgroupSizeControlFeatures.computeFullSubgroups)) {
++            subgroupSizeControlFeatures.pNext = createDeviceChain;
++            createDeviceChain = &subgroupSizeControlFeatures;
++        }
++        if (cooperativeMatrixFound && cooperativeMatrixFeatures.cooperativeMatrix) {
++            cooperativeMatrixFeatures.pNext = createDeviceChain;
++            createDeviceChain = &cooperativeMatrixFeatures;
++        }
++        if (maintenance4Found && maintenance4Features.maintenance4) {
++            maintenance4Features.pNext = createDeviceChain;
++            createDeviceChain = &maintenance4Features;
++        }
++        if (sync2Found && sync2Features.synchronization2) {
++            sync2Features.pNext = createDeviceChain;
++            createDeviceChain = &sync2Features;
++        }
++        if (timelineSemFound && timelineSemFeatures.timelineSemaphore) {
++            timelineSemFeatures.pNext = createDeviceChain;
++            createDeviceChain = &timelineSemFeatures;
++        }
++        if (dynamicRenderingFound && dynamicRenderingFeatures.dynamicRendering) {
++            dynamicRenderingFeatures.pNext = createDeviceChain;
++            createDeviceChain = &dynamicRenderingFeatures;
++        }
++
+         // Retrieve the information for the queue families.
+         uint32_t queueFamilyCount = 0;
+         vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+@@ -4475,7 +4634,14 @@ namespace plume {
+         appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+         appInfo.pEngineName = "plume";
+         appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+-        appInfo.apiVersion = VK_API_VERSION_1_2;
++        uint32_t instanceApiVersion = VK_API_VERSION_1_2;
++        if (vkEnumerateInstanceVersion != nullptr) {
++            uint32_t queriedVersion = 0;
++            if (vkEnumerateInstanceVersion(&queriedVersion) == VK_SUCCESS && queriedVersion >= VK_API_VERSION_1_3) {
++                instanceApiVersion = VK_API_VERSION_1_3;
++            }
++        }
++        appInfo.apiVersion = instanceApiVersion;
+ 
+         VkInstanceCreateInfo createInfo = {};
+         createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;

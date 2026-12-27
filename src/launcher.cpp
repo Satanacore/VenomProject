@@ -1,0 +1,2139 @@
+#include <windows.h>
+#include <shellapi.h>
+#include <SDL.h>
+#include <nfd.h>
+#include "imgui.h"
+#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdlrenderer2.h"
+#include <json/json.hpp>
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb/stb_image.h>
+#undef STB_IMAGE_IMPLEMENTATION
+
+#include "spidey_input.h"
+#include "spidey_game_ui_assets.h"
+#include "spidey_bug_logger.h"
+#include "spidey_paths.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// All launcher paths are resolved relative to SpideyLauncher.exe so the same
+// binary works from a development build tree and from an installed copy.
+static std::string spidey_dev_dep(const char* rel) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(spidey_root_dir()) / ".." / rel, ec);
+    return ec ? (spidey_root_dir() + "/../" + rel) : spidey_normalize_slashes(p.string());
+}
+
+static const std::string kProjectRoot  = spidey_root_dir();
+static const std::string kSettingsPath = spidey_path("spidey_settings.json");
+static const std::string kLauncherCfg  = spidey_path("spidey_launcher.cfg");
+static const std::string kPacksDir     = spidey_path("textures/packs");
+static const std::string kGameExe      = spidey_find_game_exe();
+static const std::string kGameRomDst   = spidey_find_rom_path();
+static const std::string kDefaultBgImg = spidey_path("assets/launcher_bg.jpg");
+static const std::string kGameUiDir    = spidey_path("assets/game_ui");
+
+struct GameSettings {
+    bool  fullscreen           = false;
+    int   aspect_mode          = 1;     // 0=4:3, 1=16:9 Expand
+    int   res_scale            = 0;     // 0=Auto, 1..16 = 1x..16x (up to 8K SSAA + AMD FSR 1.0)
+    int   msaa_mode            = 1;     // 0=Off, 1=2x, 2=4x, 3=8x
+    bool  triple_buffering     = true;
+    bool  remove_black_borders = true;
+
+    int   frame_gen_mode       = 5;     // 0=30, 1=60, 2=120, 3=180, 4=240, 5=Auto Refresh
+    int   screen_upscaler      = 4;     // 0=AMD FSR 1.0, 1=Lanczos-2+CAS, 2=Linear+CAS, 3=Crisp, 4=AMD FSR 4.1.2 ML
+    bool  ai_4x_textures       = true;
+    float sharpness            = 0.60f;
+
+    bool  ray_tracing          = true;
+    float rt_strength          = 0.55f;
+    bool  dynamic_lighting     = true;
+    float dyn_light_strength   = 0.65f;
+    int   lighting_mood        = 0;
+    bool  time_of_day_enabled  = false;
+    int   time_of_day_mode     = 0;
+
+    bool  aces_tonemap         = true;
+    bool  bloom_enabled        = true;
+    float bloom_strength       = 0.18f;
+    bool  color_enhance        = true;
+    float saturation           = 1.22f;
+    float contrast             = 1.05f;
+    float brightness           = 0.01f;
+    bool  overscan_mask        = true;
+    float top_overscan_crop    = 0.014f;
+
+    SpideyControllerConfig controller;
+
+    GameSettings() {
+        spidey_input_reset_defaults(controller);
+    }
+};
+
+struct BuildConfig {
+    std::string rom_path             = kGameRomDst;
+    std::string symbols_path         = spidey_path("spidey_syms_mapped.txt");
+    std::string n64recomp_exe        = spidey_dev_dep("N64Recomp-src/build/Release/N64Recomp.exe");
+    std::string recompiled_funcs_dir = spidey_dev_dep("N64Recomp-src/RecompiledFuncs");
+    std::string build_dir            = spidey_path("build");
+    std::string bg_image_path        = kDefaultBgImg;
+    float       bg_dim               = 0.34f;
+};
+
+enum NavTab : int {
+    TAB_HOME = 0,
+    TAB_GRAPHICS = 1,
+    TAB_CONTROLLER = 2,
+    TAB_BUILD = 3,
+    TAB_HOTKEYS = 4
+};
+
+static GameSettings g_gs;
+static BuildConfig  g_bcfg;
+static int          g_active_tab = TAB_HOME;
+static std::mutex   g_log_mtx;
+static std::vector<std::string> g_logs;
+static std::atomic<bool>  g_busy{ false };
+static std::atomic<float> g_progress{ 0.0f };
+static std::string  g_status = "Ready to Play";
+static std::string  g_toast_msg;
+static float        g_toast_timer = 0.0f;
+static HANDLE       g_game_proc = nullptr;
+
+// Cached environment inspection
+static bool         g_exe_exists = false;
+static bool         g_rom_valid  = false;
+static std::string  g_rom_title  = "Not Verified";
+static std::string  g_rom_format = "";
+static size_t       g_pack_count = 0;
+
+// Authentic In-Game Spider-Man (2000) Fonts & Sprite Assets
+static ImFont* g_font_body  = nullptr;
+static ImFont* g_font_h2    = nullptr;
+static ImFont* g_font_title = nullptr;
+static ImFont* g_font_mono  = nullptr;
+static SpideyBitmapFontData g_spidey_ui_font_data;
+static SpideyBitmapFontData g_spidey_evil_font_data;
+static SpideyGameAssets     g_assets;
+
+// Background Artwork Texture (Venom)
+static SDL_Texture* g_bg_tex = nullptr;
+static int          g_bg_w   = 0;
+static int          g_bg_h   = 0;
+static SDL_Renderer* g_ren_ptr = nullptr;
+
+static bool load_background_texture(SDL_Renderer* ren, const std::string& path) {
+    if (!ren) return false;
+    if (g_bg_tex) { SDL_DestroyTexture(g_bg_tex); g_bg_tex = nullptr; g_bg_w = 0; g_bg_h = 0; }
+    int w = 0, h = 0, comp = 0;
+    unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &comp, 4);
+    if (!pixels || w <= 0 || h <= 0) return false;
+    SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_UpdateTexture(tex, nullptr, pixels, w * 4);
+        g_bg_tex = tex;
+        g_bg_w = w;
+        g_bg_h = h;
+    }
+    stbi_image_free(pixels);
+    return g_bg_tex != nullptr;
+}
+
+static void show_toast(const std::string& msg, float duration = 2.6f) {
+    g_toast_msg = msg;
+    g_toast_timer = duration;
+}
+
+static void add_log(const std::string& line) {
+    {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        g_logs.push_back(line);
+        if (g_logs.size() > 800) g_logs.erase(g_logs.begin());
+    }
+    int lvl = SPIDEY_LOG_INFO;
+    if (line.find("[ERROR]") != std::string::npos || line.find("FAILED") != std::string::npos) lvl = SPIDEY_LOG_ERROR;
+    else if (line.find("[WARN]") != std::string::npos) lvl = SPIDEY_LOG_WARN;
+    spidey_buglog_write(lvl, "LAUNCHER", "%s", line.c_str());
+}
+
+static bool is_game_running() {
+    if (!g_game_proc) return false;
+    DWORD code = 0;
+    if (GetExitCodeProcess(g_game_proc, &code) && code == STILL_ACTIVE) return true;
+    CloseHandle(g_game_proc);
+    g_game_proc = nullptr;
+    spidey_buglog_log_process_exit("SpideyHDRecomp.exe", static_cast<uint32_t>(code));
+    if (code != 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "[ERROR] SpideyHDRecomp.exe exited abnormally (0x%08lX) -> %s",
+            (unsigned long)code, spidey_buglog_explain_code(code).c_str());
+        {
+            std::lock_guard<std::mutex> lk(g_log_mtx);
+            g_logs.push_back(msg);
+        }
+        show_toast("Game crashed! Full report saved to spidey_bug_report.log", 6.0f);
+    } else {
+        add_log("[OK] SpideyHDRecomp.exe exited cleanly (code 0).");
+    }
+    return false;
+}
+
+static bool safe_exists(const fs::path& p) {
+    std::error_code ec;
+    return fs::exists(p, ec);
+}
+
+static bool safe_is_dir(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+
+static void refresh_environment_status() {
+    g_exe_exists = safe_exists(kGameExe);
+
+    fs::path rom_p = safe_exists(g_bcfg.rom_path) ? fs::path(g_bcfg.rom_path) : fs::path(kGameRomDst);
+    g_rom_valid = false;
+    g_rom_title = "Missing ROM";
+    g_rom_format = "";
+    if (safe_exists(rom_p)) {
+        std::ifstream in(rom_p, std::ios::binary);
+        uint8_t hdr[0x40]{};
+        if (in.read(reinterpret_cast<char*>(hdr), sizeof(hdr))) {
+            if (hdr[0] == 0x80 && hdr[1] == 0x37) {
+                g_rom_format = ".z64 (Big-Endian)";
+                g_rom_valid = true;
+            } else if (hdr[0] == 0x37 && hdr[1] == 0x80) {
+                g_rom_format = ".v64 (Byte-Swapped)";
+                for (size_t i = 0; i + 1 < sizeof(hdr); i += 2) std::swap(hdr[i], hdr[i + 1]);
+                g_rom_valid = true;
+            } else if (hdr[0] == 0x40 && hdr[1] == 0x12) {
+                g_rom_format = ".n64 (Little-Endian)";
+                for (size_t i = 0; i + 3 < sizeof(hdr); i += 4) {
+                    std::swap(hdr[i], hdr[i + 3]);
+                    std::swap(hdr[i + 1], hdr[i + 2]);
+                }
+                g_rom_valid = true;
+            }
+            if (g_rom_valid) {
+                g_rom_title.assign(reinterpret_cast<const char*>(hdr + 0x20), 20);
+                while (!g_rom_title.empty() && (g_rom_title.back() == ' ' || g_rom_title.back() == '\0')) g_rom_title.pop_back();
+                if (g_rom_title.empty()) g_rom_title = "N64 ROM Verified";
+            }
+        }
+    }
+
+    g_pack_count = 0;
+    std::error_code ec;
+    if (safe_exists(kPacksDir) && safe_is_dir(kPacksDir)) {
+        for (const auto& entry : fs::directory_iterator(kPacksDir, ec)) {
+            auto ext = entry.path().extension().string();
+            if (entry.is_directory(ec) || ext == ".rtz" || ext == ".zip") g_pack_count++;
+        }
+    }
+}
+
+static void save_build_cfg() {
+    std::ofstream out(kLauncherCfg);
+    if (!out) return;
+    out << "rom_path=" << g_bcfg.rom_path << "\n"
+        << "symbols_path=" << g_bcfg.symbols_path << "\n"
+        << "n64recomp_exe=" << g_bcfg.n64recomp_exe << "\n"
+        << "recompiled_funcs_dir=" << g_bcfg.recompiled_funcs_dir << "\n"
+        << "build_dir=" << g_bcfg.build_dir << "\n"
+        << "bg_image_path=" << g_bcfg.bg_image_path << "\n"
+        << "bg_dim=" << g_bcfg.bg_dim << "\n";
+}
+
+static void load_build_cfg() {
+    std::ifstream in(kLauncherCfg);
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        if (k == "rom_path") g_bcfg.rom_path = v;
+        else if (k == "symbols_path") g_bcfg.symbols_path = v;
+        else if (k == "n64recomp_exe") g_bcfg.n64recomp_exe = v;
+        else if (k == "recompiled_funcs_dir") g_bcfg.recompiled_funcs_dir = v;
+        else if (k == "build_dir") g_bcfg.build_dir = v;
+        else if (k == "bg_image_path" && !v.empty()) g_bcfg.bg_image_path = v;
+        else if (k == "bg_dim") { try { g_bcfg.bg_dim = std::clamp(std::stof(v), 0.10f, 0.78f); } catch (...) {} }
+    }
+    if (!safe_exists(g_bcfg.bg_image_path) && safe_exists(kDefaultBgImg)) {
+        g_bcfg.bg_image_path = kDefaultBgImg;
+    }
+    if (!safe_exists(g_bcfg.rom_path) && safe_exists(kGameRomDst)) {
+        g_bcfg.rom_path = kGameRomDst;
+    }
+}
+
+static bool load_game_settings() {
+    std::ifstream in(kSettingsPath);
+    if (!in.is_open()) {
+        spidey_input_set_config(g_gs.controller);
+        return false;
+    }
+    try {
+        nlohmann::json j;
+        in >> j;
+        g_gs.fullscreen           = j.value("fullscreen", g_gs.fullscreen);
+        g_gs.aspect_mode          = std::clamp(j.value("aspect_mode", g_gs.aspect_mode), 0, 1);
+        g_gs.res_scale            = std::clamp(j.value("res_scale", g_gs.res_scale), 0, 16);
+        g_gs.msaa_mode            = std::clamp(j.value("msaa_mode", g_gs.msaa_mode), 0, 3);
+        g_gs.triple_buffering     = j.value("triple_buffering", g_gs.triple_buffering);
+        g_gs.remove_black_borders = j.value("remove_black_borders", g_gs.remove_black_borders);
+
+        g_gs.frame_gen_mode       = std::clamp(j.value("frame_gen_mode", g_gs.frame_gen_mode), 0, 5);
+        g_gs.screen_upscaler      = std::clamp(j.value("screen_upscaler", g_gs.screen_upscaler), 0, 4);
+        g_gs.ai_4x_textures       = j.value("ai_4x_textures", g_gs.ai_4x_textures);
+        g_gs.sharpness            = std::clamp(j.value("sharpness", g_gs.sharpness), 0.0f, 1.0f);
+
+        g_gs.aces_tonemap         = j.value("aces_tonemap", g_gs.aces_tonemap);
+        g_gs.bloom_enabled        = j.value("bloom_enabled", g_gs.bloom_enabled);
+        g_gs.bloom_strength       = std::clamp(j.value("bloom_strength", g_gs.bloom_strength), 0.0f, 0.60f);
+        g_gs.color_enhance        = j.value("color_enhance", g_gs.color_enhance);
+        g_gs.saturation           = std::clamp(j.value("saturation", g_gs.saturation), 0.50f, 1.80f);
+        g_gs.contrast             = std::clamp(j.value("contrast", g_gs.contrast), 0.75f, 1.40f);
+        g_gs.brightness           = std::clamp(j.value("brightness", g_gs.brightness), -0.20f, 0.20f);
+        g_gs.overscan_mask        = j.value("overscan_mask", g_gs.overscan_mask);
+        g_gs.top_overscan_crop    = std::clamp(j.value("top_overscan_crop", g_gs.top_overscan_crop), 0.0f, 0.030f);
+        g_gs.ray_tracing          = j.value("ray_tracing", g_gs.ray_tracing);
+        g_gs.rt_strength          = std::clamp(j.value("rt_strength", g_gs.rt_strength), 0.0f, 1.0f);
+        g_gs.dynamic_lighting     = j.value("dynamic_lighting", g_gs.dynamic_lighting);
+        g_gs.dyn_light_strength   = std::clamp(j.value("dyn_light_strength", g_gs.dyn_light_strength), 0.0f, 1.0f);
+        g_gs.lighting_mood        = std::clamp(j.value("lighting_mood", g_gs.lighting_mood), 0, 4);
+        g_gs.time_of_day_enabled  = j.value("time_of_day_enabled", g_gs.time_of_day_enabled);
+        g_gs.time_of_day_mode     = std::clamp(j.value("time_of_day_mode", g_gs.time_of_day_mode), 0, 4);
+
+        if (j.contains("controller") && j["controller"].is_object()) {
+            const auto& jc = j["controller"];
+            g_gs.controller.left_deadzone         = std::clamp(jc.value("left_deadzone", g_gs.controller.left_deadzone), 0.05f, 0.45f);
+            g_gs.controller.invert_y              = jc.value("invert_y", g_gs.controller.invert_y);
+            g_gs.controller.right_stick_c_buttons = jc.value("right_stick_c_buttons", g_gs.controller.right_stick_c_buttons);
+            g_gs.controller.rumble_enabled        = jc.value("rumble_enabled", g_gs.controller.rumble_enabled);
+            g_gs.controller.rumble_strength       = std::clamp(jc.value("rumble_strength", g_gs.controller.rumble_strength), 0.0f, 1.0f);
+            if (jc.contains("primary") && jc["primary"].is_array() && jc["primary"].size() == SPIDEY_ACT_COUNT) {
+                for (int i = 0; i < SPIDEY_ACT_COUNT; ++i) {
+                    int v = jc["primary"][i].get<int>();
+                    if (v >= PAD_NONE && v < PAD_INPUT_COUNT) g_gs.controller.primary[i] = v;
+                }
+            }
+            if (jc.contains("secondary") && jc["secondary"].is_array() && jc["secondary"].size() == SPIDEY_ACT_COUNT) {
+                for (int i = 0; i < SPIDEY_ACT_COUNT; ++i) {
+                    int v = jc["secondary"][i].get<int>();
+                    if (v >= PAD_NONE && v < PAD_INPUT_COUNT) g_gs.controller.secondary[i] = v;
+                }
+            }
+        }
+    } catch (...) {}
+
+    spidey_input_set_config(g_gs.controller);
+    return true;
+}
+
+static bool save_game_settings(const char* toast = nullptr) {
+    g_gs.controller = spidey_input_get_config();
+    nlohmann::json j;
+    j["fullscreen"]           = g_gs.fullscreen;
+    j["aspect_mode"]          = g_gs.aspect_mode;
+    j["res_scale"]            = g_gs.res_scale;
+    j["msaa_mode"]            = g_gs.msaa_mode;
+    j["triple_buffering"]     = g_gs.triple_buffering;
+    j["remove_black_borders"] = g_gs.remove_black_borders;
+
+    j["frame_gen_mode"]       = g_gs.frame_gen_mode;
+    j["screen_upscaler"]      = g_gs.screen_upscaler;
+    j["ai_4x_textures"]       = g_gs.ai_4x_textures;
+    j["sharpness"]            = g_gs.sharpness;
+
+    j["aces_tonemap"]         = g_gs.aces_tonemap;
+    j["bloom_enabled"]        = g_gs.bloom_enabled;
+    j["bloom_strength"]       = g_gs.bloom_strength;
+    j["color_enhance"]        = g_gs.color_enhance;
+    j["saturation"]           = g_gs.saturation;
+    j["contrast"]             = g_gs.contrast;
+    j["brightness"]           = g_gs.brightness;
+    j["overscan_mask"]        = g_gs.overscan_mask;
+    j["top_overscan_crop"]    = g_gs.top_overscan_crop;
+    j["ray_tracing"]          = g_gs.ray_tracing;
+    j["rt_strength"]          = g_gs.rt_strength;
+    j["dynamic_lighting"]     = g_gs.dynamic_lighting;
+    j["dyn_light_strength"]   = g_gs.dyn_light_strength;
+    j["lighting_mood"]        = g_gs.lighting_mood;
+    j["time_of_day_enabled"]  = g_gs.time_of_day_enabled;
+    j["time_of_day_mode"]     = g_gs.time_of_day_mode;
+
+    nlohmann::json jc;
+    jc["left_deadzone"]         = g_gs.controller.left_deadzone;
+    jc["invert_y"]              = g_gs.controller.invert_y;
+    jc["right_stick_c_buttons"] = g_gs.controller.right_stick_c_buttons;
+    jc["rumble_enabled"]        = g_gs.controller.rumble_enabled;
+    jc["rumble_strength"]       = g_gs.controller.rumble_strength;
+    nlohmann::json jp = nlohmann::json::array();
+    nlohmann::json js = nlohmann::json::array();
+    for (int i = 0; i < SPIDEY_ACT_COUNT; ++i) {
+        jp.push_back(g_gs.controller.primary[i]);
+        js.push_back(g_gs.controller.secondary[i]);
+    }
+    jc["primary"]   = jp;
+    jc["secondary"] = js;
+    j["controller"] = jc;
+
+    std::ofstream out(kSettingsPath);
+    if (!out.is_open()) {
+        spidey_buglog_write(SPIDEY_LOG_ERROR, "LAUNCHER", "Failed to save spidey_settings.json!");
+        return false;
+    }
+    out << j.dump(2) << std::endl;
+    spidey_buglog_write(SPIDEY_LOG_INFO, "SETTINGS",
+        "Saved via Launcher: Fullscreen=%d Scale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d%s%s",
+        (int)g_gs.fullscreen, g_gs.res_scale, g_gs.screen_upscaler, g_gs.msaa_mode, g_gs.frame_gen_mode,
+        (int)g_gs.ray_tracing, g_gs.rt_strength, (int)g_gs.dynamic_lighting, g_gs.dyn_light_strength,
+        g_gs.lighting_mood, (int)g_gs.ai_4x_textures,
+        toast ? " | Action=" : "", toast ? toast : "");
+    if (toast) show_toast(toast);
+    return true;
+}
+
+static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std::string& out_title);
+
+static void launch_game_now() {
+    save_game_settings();
+    if (!safe_exists(kGameExe)) {
+        show_toast("Executable missing - click Rebuild in Build Studio!", 4.0f);
+        g_active_tab = TAB_BUILD;
+        return;
+    }
+    // The game reads Spider-Man (USA).z64 from the root folder. If it is not
+    // there yet but the user selected a ROM in Build Studio, install it now.
+    if (!safe_exists(kGameRomDst)) {
+        std::string title;
+        if (safe_exists(g_bcfg.rom_path) && normalize_and_copy_rom(fs::path(g_bcfg.rom_path), fs::path(kGameRomDst), title)) {
+            add_log("[OK] Installed ROM: \"" + title + "\" -> " + kGameRomDst);
+            refresh_environment_status();
+        } else {
+            show_toast("ROM missing - select your Spider-Man (USA) .z64 ROM in Build Studio!", 4.5f);
+            g_active_tab = TAB_BUILD;
+            return;
+        }
+    }
+    if (is_game_running()) {
+        show_toast("Spider-Man HD is already running!", 2.5f);
+        return;
+    }
+    SHELLEXECUTEINFOA sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask  = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = "open";
+    sei.lpFile = kGameExe.c_str();
+    sei.lpDirectory = kProjectRoot.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExA(&sei)) {
+        g_game_proc = sei.hProcess;
+        add_log("[LAUNCH] Started SpideyHDRecomp.exe with current spidey_settings.json.");
+        show_toast("Launching Spider-Man (2000) HD...", 3.0f);
+    } else {
+        DWORD err = GetLastError();
+        char eb[192];
+        snprintf(eb, sizeof(eb), "[ERROR] Failed to launch SpideyHDRecomp.exe (Win32 error=%lu).", (unsigned long)err);
+        add_log(eb);
+        show_toast("Failed to launch SpideyHDRecomp.exe", 3.5f);
+    }
+}
+
+static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std::string& out_title) {
+    if (fs::exists(src) && fs::exists(dst)) {
+        std::error_code ec;
+        if (fs::equivalent(src, dst, ec)) {
+            std::ifstream in(src, std::ios::binary);
+            uint8_t hdr[0x40]{};
+            if (!in.read(reinterpret_cast<char*>(hdr), sizeof(hdr))) return false;
+            out_title.assign(reinterpret_cast<const char*>(hdr + 0x20), 20);
+            while (!out_title.empty() && (out_title.back() == ' ' || out_title.back() == '\0')) out_title.pop_back();
+            return true;
+        }
+    }
+    std::ifstream in(src, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    size_t sz = static_cast<size_t>(in.tellg());
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(sz);
+    in.read(reinterpret_cast<char*>(buf.data()), sz);
+    if (buf.size() < 0x40) return false;
+
+    if (buf[0] == 0x37 && buf[1] == 0x80) {
+        for (size_t i = 0; i + 1 < buf.size(); i += 2) std::swap(buf[i], buf[i + 1]);
+    } else if (buf[0] == 0x40 && buf[1] == 0x12) {
+        for (size_t i = 0; i + 3 < buf.size(); i += 4) {
+            std::swap(buf[i], buf[i + 3]);
+            std::swap(buf[i + 1], buf[i + 2]);
+        }
+    }
+    out_title.assign(reinterpret_cast<const char*>(buf.data() + 0x20), 20);
+    while (!out_title.empty() && (out_title.back() == ' ' || out_title.back() == '\0')) out_title.pop_back();
+
+    std::ofstream out(dst, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(buf.data()), buf.size());
+    return out.good();
+}
+
+static int run_command_logged(const std::string& cmd) {
+    add_log("[RUN] " + cmd);
+    FILE* pipe = _popen((cmd + " 2>&1").c_str(), "r");
+    if (!pipe) return -1;
+    char buffer[512];
+    while (fgets(buffer, sizeof(buffer), pipe)) {
+        std::string s(buffer);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+        if (!s.empty()) add_log(s);
+    }
+    return _pclose(pipe);
+}
+
+static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_launch) {
+    if (g_busy.exchange(true)) return;
+    save_build_cfg();
+    save_game_settings();
+    std::thread([run_recomp, run_compile, auto_launch]() {
+        g_progress = 0.08f;
+        std::string title;
+        fs::path dst_rom = kGameRomDst;
+        if (!normalize_and_copy_rom(g_bcfg.rom_path, dst_rom, title)) {
+            add_log("[ERROR] Could not read ROM file: " + g_bcfg.rom_path);
+            g_status = "ROM Error";
+            g_busy = false;
+            return;
+        }
+        add_log("[OK] Verified ROM Header: \"" + title + "\" -> Spider-Man (USA).z64");
+        g_progress = 0.25f;
+
+        if (run_recomp) {
+            g_status = "Recompiling ROM (N64Recomp)...";
+            const std::string auto_map_py = spidey_path("auto_map_symbols.py");
+            const std::string mapped_syms = spidey_path("spidey_syms_mapped.txt");
+            const std::string toml_path   = spidey_path("spidey_launcher.toml");
+            run_command_logged("python \"" + auto_map_py + "\" \"" + g_bcfg.symbols_path + "\" \"" + mapped_syms + "\"");
+            std::ofstream toml(toml_path);
+            toml << "[input]\n"
+                 << "entrypoint = 0x80000400\n"
+                 << "rom_file_path = \"" << spidey_normalize_slashes(kGameRomDst) << "\"\n"
+                 << "symbols_file_path = \"" << spidey_normalize_slashes(mapped_syms) << "\"\n"
+                 << "output_func_path = \"" << g_bcfg.recompiled_funcs_dir << "\"\n"
+                 << "uses_mips3_float_mode = false\n"
+                 << "single_file_output = false\n\n"
+                 << "[patches]\n"
+                 << "stubs = [\"FUN_80002a74\", \"FUN_80002d30\", \"FUN_80003690\", \"FUN_800074f0\", \"FUN_80008050\"]\n\n"
+                 << "[[patches.hook]]\n"
+                 << "func = \"neversoft_pi_rom_read\"\n"
+                 << "before_vram = 0x80000AB4\n"
+                 << "text = \"spidey_pi_rom_read_impl(rdram, ctx); return;\"\n";
+            toml.close();
+            if (fs::exists(g_bcfg.recompiled_funcs_dir)) {
+                for (auto& p : fs::directory_iterator(g_bcfg.recompiled_funcs_dir)) {
+                    if (p.path().extension() == ".c") fs::remove(p.path());
+                }
+            }
+            int rc = run_command_logged("\"" + g_bcfg.n64recomp_exe + "\" \"" + toml_path + "\"");
+            add_log(rc == 0 ? "[OK] N64Recomp completed successfully." : "[WARN] N64Recomp exited with code " + std::to_string(rc));
+        }
+        g_progress = 0.55f;
+
+        if (run_compile) {
+            g_status = "Building SpideyHDRecomp Release + RT64...";
+            int bc = run_command_logged("cmake --build \"" + g_bcfg.build_dir + "\" --target SpideyHDRecomp --config Release -- /m");
+            if (bc != 0) {
+                add_log("[ERROR] Build failed with code " + std::to_string(bc));
+                g_status = "Build Failed";
+                g_busy = false;
+                return;
+            }
+            add_log("[OK] SpideyHDRecomp.exe compiled cleanly.");
+        }
+
+        g_progress = 1.0f;
+        g_status = "Ready to Play";
+        refresh_environment_status();
+        g_busy = false;
+
+        if (auto_launch) {
+            launch_game_now();
+        }
+    }).detach();
+}
+
+// =============================================================================
+// CUSTOM VECTOR ART & SPIDER-MAN UI HELPERS
+// =============================================================================
+
+static void draw_spider_emblem(ImDrawList* dl, ImVec2 center, float radius, ImU32 col) {
+    dl->AddCircleFilled(ImVec2(center.x, center.y - radius * 0.24f), radius * 0.16f, col, 16);
+    dl->AddCircleFilled(ImVec2(center.x, center.y + radius * 0.18f), radius * 0.23f, col, 18);
+    const float leg_y[4]   = { -0.22f, -0.08f,  0.08f,  0.22f };
+    const float knee_x[4]  = {  0.48f,  0.66f,  0.68f,  0.50f };
+    const float knee_y[4]  = { -0.62f, -0.34f,  0.12f,  0.46f };
+    const float tip_x[4]   = {  0.34f,  0.84f,  0.86f,  0.42f };
+    const float tip_y[4]   = { -0.92f, -0.70f,  0.54f,  0.90f };
+    float thick = std::max(1.8f, radius * 0.085f);
+    for (int side = -1; side <= 1; side += 2) {
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 p0(center.x + side * radius * 0.14f, center.y + leg_y[i] * radius);
+            ImVec2 p1(center.x + side * knee_x[i] * radius, center.y + knee_y[i] * radius);
+            ImVec2 p2(center.x + side * tip_x[i] * radius, center.y + tip_y[i] * radius);
+            dl->AddLine(p0, p1, col, thick);
+            dl->AddLine(p1, p2, col, thick * 0.85f);
+        }
+    }
+}
+
+static void draw_animated_web_backdrop(ImDrawList* dl, ImVec2 origin, ImVec2 size, float t, ImVec2 mouse, bool hero_open_right) {
+    if (g_bg_tex) {
+        // Cinema-grade atmospheric vignette over the Venom artwork:
+        // Keeps Venom's snarling face & eyes clearly visible on the upper-right of Home,
+        // while darkening the left rail, bottom cards, and secondary tabs for crisp legibility.
+        float base_dim = std::clamp(g_bcfg.bg_dim, 0.10f, 0.78f);
+        int dim_r  = static_cast<int>((hero_open_right ? base_dim * 0.52f : base_dim * 1.05f) * 255.0f);
+        int dim_l  = static_cast<int>(std::min(0.86f, base_dim + 0.34f) * 255.0f);
+        int dim_b  = static_cast<int>(std::min(0.92f, base_dim + 0.44f) * 255.0f);
+        dl->AddRectFilledMultiColor(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+            IM_COL32(5, 8, 16, dim_l), IM_COL32(6, 10, 20, dim_r),
+            IM_COL32(5, 7, 15, dim_b), IM_COL32(5, 8, 16, dim_b));
+
+        // Subtle animated storm rain streaks matching the Venom rainy city scene
+        for (int i = 0; i < 24; ++i) {
+            float seed = static_cast<float>(i) * 37.3f;
+            float rx = std::fmod(seed * 91.7f + t * 85.0f, size.x + 120.0f) - 60.0f;
+            float ry = std::fmod(seed * 53.1f + t * (400.0f + (i % 5) * 60.0f), size.y + 80.0f) - 40.0f;
+            float rlen = 18.0f + (i % 4) * 8.0f;
+            dl->AddLine(ImVec2(origin.x + rx, origin.y + ry), ImVec2(origin.x + rx - rlen * 0.24f, origin.y + ry + rlen),
+                IM_COL32(185, 215, 250, 18), 1.0f);
+        }
+    } else {
+        ImU32 top_l = IM_COL32(8, 11, 20, 255);
+        ImU32 top_r = IM_COL32(22, 10, 22, 255);
+        ImU32 bot_l = IM_COL32(5, 8, 15, 255);
+        ImU32 bot_r = IM_COL32(12, 9, 22, 255);
+        dl->AddRectFilledMultiColor(origin, ImVec2(origin.x + size.x, origin.y + size.y), top_l, top_r, bot_r, bot_l);
+    }
+
+    // Ultra-subtle parallax corner web accent (restrained so Venom remains the centerpiece)
+    ImVec2 anchor(origin.x + size.x - 14.0f, origin.y - 10.0f);
+    float pull_x = std::clamp((mouse.x - anchor.x) * 0.010f, -12.0f, 12.0f);
+    float pull_y = std::clamp((mouse.y - anchor.y) * 0.010f, -12.0f, 12.0f);
+    anchor.x += pull_x + std::sin(t * 0.6f) * 2.0f;
+    anchor.y += pull_y + std::cos(t * 0.5f) * 2.0f;
+
+    const int num_spokes = 9;
+    const float max_r = std::min(size.x, size.y) * 0.48f;
+    ImVec2 spoke_dirs[num_spokes];
+    for (int i = 0; i < num_spokes; ++i) {
+        float ang = 1.56f + (static_cast<float>(i) / (num_spokes - 1)) * 1.58f;
+        float sway = std::sin(t * 0.7f + i * 0.5f) * 0.010f;
+        spoke_dirs[i] = ImVec2(std::cos(ang + sway), std::sin(ang + sway));
+        ImVec2 end_pt(anchor.x + spoke_dirs[i].x * max_r, anchor.y + spoke_dirs[i].y * max_r);
+        dl->AddLine(anchor, end_pt, IM_COL32(220, 60, 75, 13), 1.0f);
+    }
+    const int num_rings = 5;
+    for (int r = 1; r <= num_rings; ++r) {
+        float dist = max_r * (static_cast<float>(r) / num_rings);
+        ImU32 ring_col = IM_COL32(195, 220, 255, 14 - r * 2);
+        for (int i = 0; i < num_spokes - 1; ++i) {
+            ImVec2 a(anchor.x + spoke_dirs[i].x * dist, anchor.y + spoke_dirs[i].y * dist);
+            ImVec2 b(anchor.x + spoke_dirs[i + 1].x * dist, anchor.y + spoke_dirs[i + 1].y * dist);
+            ImVec2 mid((a.x + b.x) * 0.5f - (spoke_dirs[i].x + spoke_dirs[i + 1].x) * dist * 0.032f,
+                       (a.y + b.y) * 0.5f - (spoke_dirs[i].y + spoke_dirs[i + 1].y) * dist * 0.032f);
+            dl->AddBezierQuadratic(a, mid, b, ring_col, 1.0f, 8);
+        }
+    }
+}
+
+static void draw_text_shadow(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 col, const char* text, float off = 2.0f) {
+    if (!font) font = ImGui::GetFont();
+    dl->AddText(font, size, ImVec2(pos.x + off, pos.y + off), IM_COL32(0, 0, 0, 215), text);
+    dl->AddText(font, size, pos, col, text);
+}
+
+static void draw_pill_tag(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 bg, ImU32 border, ImU32 fg, float* out_w = nullptr) {
+    ImFont* f = g_font_mono ? g_font_mono : (g_font_body ? g_font_body : ImGui::GetFont());
+    float fs = 10.5f;
+    ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
+    float pw = ts.x + 18.0f;
+    float ph = 22.0f;
+    dl->AddRectFilled(pos, ImVec2(pos.x + pw, pos.y + ph), bg, 4.0f);
+    dl->AddRect(pos, ImVec2(pos.x + pw, pos.y + ph), border, 4.0f, 0, 1.0f);
+    dl->AddText(f, fs, ImVec2(pos.x + 9.0f, pos.y + (ph - ts.y) * 0.5f), fg, text);
+    if (out_w) *out_w = pw;
+}
+
+static void draw_section_header(const char* title, const char* right_hint = nullptr) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    // Sleek crimson vertical accent bar
+    dl->AddRectFilled(ImVec2(p.x, p.y + 2.0f), ImVec2(p.x + 4.0f, p.y + 19.0f), IM_COL32(230, 42, 54, 255), 2.0f);
+    ImFont* hf = g_font_h2 ? g_font_h2 : ImGui::GetFont();
+    draw_text_shadow(dl, hf, 17.0f, ImVec2(p.x + 12.0f, p.y + 1.0f), IM_COL32(248, 250, 255, 255), title, 1.5f);
+    if (right_hint && right_hint[0]) {
+        ImFont* mf = g_font_mono ? g_font_mono : ImGui::GetFont();
+        ImVec2 hs = mf->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, right_hint);
+        dl->AddText(mf, 10.5f, ImVec2(p.x + avail_w - hs.x, p.y + 6.0f), IM_COL32(150, 175, 215, 210), right_hint);
+    }
+    ImGui::Dummy(ImVec2(avail_w, 25.0f));
+}
+
+static void draw_badge(const char* text, ImVec4 bg, ImVec4 fg = ImVec4(1, 1, 1, 1)) {
+    ImGui::PushStyleColor(ImGuiCol_Button, bg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg);
+    ImGui::PushStyleColor(ImGuiCol_Text, fg);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 3.0f));
+    ImGui::SmallButton(text);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(4);
+}
+
+static void draw_analog_stick_pad(const char* label, float x, float y, float deadzone) {
+    ImGui::BeginGroup();
+    ImGui::TextColored(ImVec4(0.75f, 0.88f, 1.0f, 1.0f), "%s", label);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float sz = 112.0f;
+    ImVec2 c(p.x + sz * 0.5f, p.y + sz * 0.5f);
+    float rad = sz * 0.44f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // Authentic Spider-Man (2000) Web-Target Crosshair Sprite!
+    if (g_assets.webtarget.valid()) {
+        dl->AddImage(g_assets.webtarget.id(), p, ImVec2(p.x + sz, p.y + sz),
+            ImVec2(0,0), ImVec2(1,1), IM_COL32(140, 195, 255, 220));
+    } else {
+        dl->AddCircle(c, rad, IM_COL32(70, 110, 180, 170), 36, 1.6f);
+    }
+    dl->AddCircle(c, rad * deadzone, IM_COL32(235, 65, 75, 130), 24, 1.2f);
+
+    ImVec2 dot(c.x + std::clamp(x, -1.0f, 1.0f) * rad, c.y - std::clamp(y, -1.0f, 1.0f) * rad);
+    dl->AddLine(c, dot, IM_COL32(255, 80, 90, 200), 2.0f);
+    if (g_assets.websplat.valid()) {
+        dl->AddImage(g_assets.websplat.id(), ImVec2(dot.x - 13.0f, dot.y - 13.0f), ImVec2(dot.x + 13.0f, dot.y + 13.0f),
+            ImVec2(0,0), ImVec2(1,1), IM_COL32(255, 90, 95, 255));
+    } else {
+        dl->AddCircleFilled(dot, 8.0f, IM_COL32(245, 50, 60, 255), 18);
+    }
+
+    ImGui::Dummy(ImVec2(sz, sz));
+    ImGui::TextDisabled("X:%+.2f Y:%+.2f", x, y);
+    ImGui::EndGroup();
+}
+
+static std::string describe_resolution(int res_scale, int aspect_mode, int& out_w, int& out_h, int& est_vram_mb) {
+    if (res_scale <= 0) {
+        out_h = 720;
+        out_w = (aspect_mode == 1) ? 1280 : 960;
+        est_vram_mb = 180;
+        return "Auto Window Integer Scale";
+    }
+    out_h = std::max(480, res_scale * 240);
+    out_w = (aspect_mode == 1) ? ((out_h * 16) / 9) : ((out_h * 4) / 3);
+    double per_target_mb = (static_cast<double>(out_w) * static_cast<double>(out_h) * 4.0) / (1024.0 * 1024.0);
+    est_vram_mb = static_cast<int>(per_target_mb * 13.0 + 140.0);
+    char buf[96];
+    const char* tier =
+        (res_scale >= 16) ? "8K Ultimate SSAA" :
+        (res_scale >= 12) ? "6K Ultra SSAA" :
+        (res_scale >= 8)  ? "4K UHD" :
+        (res_scale >= 6)  ? "1440p QHD" :
+        (res_scale >= 4)  ? "1080p Full HD" :
+        (res_scale >= 3)  ? "720p HD" : "N64 Classic";
+    snprintf(buf, sizeof(buf), "%dx  %s  (%dx%d)", res_scale, tier, out_w, out_h);
+    return buf;
+}
+
+static void apply_spidey_launcher_theme() {
+    ImGui::StyleColorsDark();
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.WindowRounding    = 8.0f;
+    st.ChildRounding     = 6.0f;
+    st.FrameRounding     = 5.0f;
+    st.PopupRounding     = 6.0f;
+    st.ScrollbarRounding = 6.0f;
+    st.GrabRounding      = 4.0f;
+    st.TabRounding       = 5.0f;
+    st.WindowBorderSize  = 0.0f;
+    st.ChildBorderSize   = 1.0f;
+    st.FrameBorderSize   = 1.0f;
+    st.FramePadding      = ImVec2(10.0f, 6.0f);
+    st.ItemSpacing       = ImVec2(10.0f, 7.0f);
+    st.WindowPadding     = ImVec2(20.0f, 16.0f);
+
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_WindowBg]         = ImVec4(0.04f, 0.05f, 0.09f, 0.80f);
+    c[ImGuiCol_ChildBg]          = ImVec4(0.05f, 0.07f, 0.12f, 0.72f);
+    c[ImGuiCol_PopupBg]          = ImVec4(0.05f, 0.08f, 0.14f, 0.97f);
+    c[ImGuiCol_Border]           = ImVec4(0.30f, 0.40f, 0.62f, 0.42f);
+    c[ImGuiCol_FrameBg]          = ImVec4(0.09f, 0.13f, 0.22f, 0.94f);
+    c[ImGuiCol_FrameBgHovered]   = ImVec4(0.15f, 0.22f, 0.36f, 0.98f);
+    c[ImGuiCol_FrameBgActive]    = ImVec4(0.20f, 0.30f, 0.48f, 1.00f);
+    c[ImGuiCol_Button]           = ImVec4(0.13f, 0.20f, 0.34f, 0.94f);
+    c[ImGuiCol_ButtonHovered]    = ImVec4(0.82f, 0.14f, 0.20f, 0.98f);
+    c[ImGuiCol_ButtonActive]     = ImVec4(0.95f, 0.20f, 0.25f, 1.00f);
+    c[ImGuiCol_Header]           = ImVec4(0.15f, 0.25f, 0.44f, 0.88f);
+    c[ImGuiCol_HeaderHovered]    = ImVec4(0.82f, 0.14f, 0.20f, 0.92f);
+    c[ImGuiCol_HeaderActive]     = ImVec4(0.94f, 0.19f, 0.24f, 1.00f);
+    c[ImGuiCol_SliderGrab]       = ImVec4(0.88f, 0.16f, 0.22f, 1.00f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(1.00f, 0.30f, 0.34f, 1.00f);
+    c[ImGuiCol_CheckMark]        = ImVec4(1.00f, 0.28f, 0.32f, 1.00f);
+    c[ImGuiCol_PlotHistogram]    = ImVec4(0.88f, 0.17f, 0.22f, 1.00f);
+    c[ImGuiCol_TableHeaderBg]    = ImVec4(0.10f, 0.15f, 0.26f, 0.96f);
+    c[ImGuiCol_TableRowBg]       = ImVec4(0.05f, 0.08f, 0.13f, 0.58f);
+    c[ImGuiCol_TableRowBgAlt]    = ImVec4(0.08f, 0.11f, 0.18f, 0.68f);
+    c[ImGuiCol_Separator]        = ImVec4(0.28f, 0.36f, 0.54f, 0.40f);
+}
+
+static bool draw_profile_card(const char* id, const char* title, const char* sub1, const char* sub2, bool active, float width, const SpideySprite* cover = nullptr, const SpideySprite* icon = nullptr) {
+    const float card_h = 148.0f;
+    ImGui::PushID(id);
+    ImVec2 wp0 = ImGui::GetCursorScreenPos();
+    ImVec2 wp1(wp0.x + width, wp0.y + card_h);
+    bool clicked = ImGui::InvisibleButton("##pcard", ImVec2(width, card_h));
+    bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImU32 fill_top = active ? IM_COL32(48, 12, 24, 224) : (hovered ? IM_COL32(18, 26, 48, 218) : IM_COL32(10, 14, 28, 210));
+    ImU32 fill_bot = active ? IM_COL32(22, 8, 16, 236)  : (hovered ? IM_COL32(10, 15, 30, 228) : IM_COL32(6, 9, 20, 226));
+    ImU32 border_c = active ? IM_COL32(255, 195, 115, 255) : (hovered ? IM_COL32(220, 230, 255, 235) : IM_COL32(145, 168, 225, 185));
+    ImU32 accent_c = active ? IM_COL32(235, 42, 54, 255) : (hovered ? IM_COL32(120, 175, 255, 210) : 0);
+
+    draw_spidey_studio_panel(dl, g_assets, wp0, wp1, fill_top, fill_bot, border_c, 1.05f, accent_c);
+
+    // Top Art Header (full-bleed framed authentic in-game Spider-Man comic cover!)
+    const float inset = 7.0f;
+    const float art_h = 64.0f;
+    ImVec2 a0(wp0.x + inset, wp0.y + inset);
+    ImVec2 a1(wp1.x - inset, wp0.y + inset + art_h);
+    if (cover && cover->valid()) {
+        dl->AddImage(cover->id(), a0, a1, ImVec2(0.0f, 0.08f), ImVec2(1.0f, 0.88f),
+            IM_COL32(255, 255, 255, active ? 245 : (hovered ? 225 : 195)));
+        // Smooth cinema gradient fade from cover into card body
+        dl->AddRectFilledMultiColor(ImVec2(a0.x, a0.y + art_h * 0.25f), a1,
+            IM_COL32(8, 12, 24, 0), IM_COL32(8, 12, 24, 0),
+            fill_top, fill_top);
+    } else {
+        dl->AddRectFilled(a0, a1, IM_COL32(14, 20, 38, 220), 2.0f);
+    }
+    // Crisp hairline divider beneath cover art
+    dl->AddLine(ImVec2(a0.x, a1.y), ImVec2(a1.x, a1.y), active ? IM_COL32(235, 50, 62, 175) : IM_COL32(120, 150, 215, 70), 1.0f);
+
+    // Character portrait medallion tucked neatly on bottom-left of cover art
+    if (icon && icon->valid()) {
+        ImVec2 ip0(a0.x + 6.0f, a1.y - 34.0f);
+        ImVec2 ip1(ip0.x + 30.0f, ip0.y + 32.0f);
+        dl->AddRectFilled(ImVec2(ip0.x - 2.0f, ip0.y - 2.0f), ImVec2(ip1.x + 2.0f, ip1.y + 2.0f), IM_COL32(6, 9, 18, 215), 4.0f);
+        dl->AddImage(icon->id(), ip0, ip1);
+    }
+
+    // Active status pill in top-right corner of cover art
+    if (active) {
+        ImFont* mf = g_font_mono ? g_font_mono : ImGui::GetFont();
+        const char* act_lbl = "ACTIVE";
+        ImVec2 ats = mf->CalcTextSizeA(9.5f, FLT_MAX, 0.0f, act_lbl);
+        ImVec2 bp1(a1.x - 5.0f, a0.y + 22.0f);
+        ImVec2 bp0(bp1.x - ats.x - 12.0f, a0.y + 5.0f);
+        dl->AddRectFilled(bp0, bp1, IM_COL32(215, 32, 42, 240), 3.0f);
+        dl->AddText(mf, 9.5f, ImVec2(bp0.x + 6.0f, bp0.y + (17.0f - ats.y) * 0.5f), IM_COL32(255, 245, 210, 255), act_lbl);
+    }
+
+    // Clean Info Body (strictly clipped inside card bounds -> ZERO text overflow!)
+    dl->PushClipRect(ImVec2(wp0.x + 12.0f, a1.y + 4.0f), ImVec2(wp1.x - 12.0f, wp1.y - 8.0f), true);
+    ImFont* hf = g_font_h2 ? g_font_h2 : ImGui::GetFont();
+    ImFont* bf = g_font_body ? g_font_body : ImGui::GetFont();
+    ImFont* mf = g_font_mono ? g_font_mono : bf;
+    draw_text_shadow(dl, hf, 16.5f, ImVec2(wp0.x + 13.0f, a1.y + 9.0f),
+        active ? IM_COL32(255, 232, 108, 255) : IM_COL32(246, 248, 255, 255), title, 1.2f);
+    dl->AddText(bf, 11.5f, ImVec2(wp0.x + 13.0f, a1.y + 32.0f), IM_COL32(138, 206, 255, 255), sub1);
+    dl->AddText(mf, 10.5f, ImVec2(wp0.x + 13.0f, a1.y + 50.0f), IM_COL32(162, 176, 204, 220), sub2);
+    dl->PopClipRect();
+
+    ImGui::PopID();
+    return clicked;
+}
+
+// =============================================================================
+// PAGE RENDERERS
+// =============================================================================
+
+static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    float avail_h = ImGui::GetContentRegionAvail().y;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // 1. CINEMATIC OPEN HERO SHOWCASE (leaves Venom's artwork dramatically visible on upper-right!)
+    // Adapt hero height cleanly so cards & readiness strip sit flush and balanced with zero awkward dead void
+    float bottom_blocks_h = 25.0f + 148.0f + 18.0f + 25.0f + 144.0f + 8.0f; // ~368px
+    float hero_h = std::clamp(avail_h - bottom_blocks_h, 196.0f, 320.0f);
+
+    // Subtle soft left-side editorial backdrop (transparent on the right so Venom shines!)
+    dl->AddRectFilledMultiColor(
+        ImVec2(p0.x, p0.y),
+        ImVec2(p0.x + avail_w * 0.68f, p0.y + hero_h),
+        IM_COL32(5, 8, 18, 175), IM_COL32(5, 8, 18, 0),
+        IM_COL32(5, 8, 18, 0),   IM_COL32(5, 8, 18, 130));
+
+    // Top-right subtle studio medallion (Spidey vs Venom HUD portraits + subtle EOR badge)
+    if (g_assets.spideyhbar.valid() && g_assets.venomhbar.valid()) {
+        float mx = p0.x + avail_w - 122.0f;
+        float my = p0.y + 10.0f;
+        dl->AddRectFilled(ImVec2(mx - 8.0f, my - 6.0f), ImVec2(p0.x + avail_w - 4.0f, my + 56.0f), IM_COL32(6, 9, 20, 155), 6.0f);
+        dl->AddRect(ImVec2(mx - 8.0f, my - 6.0f), ImVec2(p0.x + avail_w - 4.0f, my + 56.0f), IM_COL32(150, 175, 230, 95), 6.0f, 0, 1.0f);
+        dl->AddImage(g_assets.spideyhbar.id(), ImVec2(mx, my), ImVec2(mx + 46.0f, my + 50.0f));
+        dl->AddImage(g_assets.venomhbar.id(),  ImVec2(mx + 56.0f, my), ImVec2(mx + 102.0f, my + 50.0f));
+    }
+
+    // Editorial Hero Typography on the left
+    float tx = p0.x + 12.0f;
+    float ty = p0.y + std::max(14.0f, (hero_h - 168.0f) * 0.42f);
+
+    // Status pill above title
+    const char* st_txt = "READY TO PLAY";
+    ImU32 st_bg = IM_COL32(18, 118, 62, 225);
+    ImU32 st_bd = IM_COL32(82, 235, 138, 220);
+    if (is_game_running()) {
+        st_txt = "GAME RUNNING";
+        st_bg = IM_COL32(22, 138, 72, 240);
+    } else if (g_busy.load()) {
+        st_txt = "COMPILING BUILD...";
+        st_bg = IM_COL32(175, 105, 18, 235);
+        st_bd = IM_COL32(255, 200, 90, 230);
+    } else if (!g_exe_exists || !g_rom_valid) {
+        st_txt = "BUILD OR ROM NEEDED";
+        st_bg = IM_COL32(180, 42, 32, 235);
+        st_bd = IM_COL32(255, 120, 110, 230);
+    }
+    float st_w = 0.0f;
+    draw_pill_tag(dl, ImVec2(tx, ty), st_txt, st_bg, st_bd, IM_COL32(255, 255, 255, 255), &st_w);
+    draw_pill_tag(dl, ImVec2(tx + st_w + 8.0f, ty), "N64 RECOMPILED  |  RT64 ENGINE",
+        IM_COL32(14, 22, 42, 210), IM_COL32(120, 160, 235, 140), IM_COL32(180, 215, 255, 245));
+
+    // Main Display Title (using authentic Spider-Man Evil display font!)
+    ImFont* tf = g_font_title ? g_font_title : ImGui::GetFont();
+    draw_text_shadow(dl, tf, 34.0f, ImVec2(tx, ty + 32.0f), IM_COL32(255, 255, 255, 255), "SPIDER-MAN (2000)", 2.5f);
+    draw_text_shadow(dl, g_font_h2 ? g_font_h2 : tf, 20.0f, ImVec2(tx + 2.0f, ty + 72.0f), IM_COL32(255, 224, 92, 255), "HD RECOMPILED EDITION", 2.0f);
+
+    // Subtle crimson accent underline
+    dl->AddRectFilledMultiColor(ImVec2(tx, ty + 101.0f), ImVec2(tx + 340.0f, ty + 103.5f),
+        IM_COL32(235, 38, 52, 255), IM_COL32(235, 38, 52, 0),
+        IM_COL32(235, 38, 52, 0),   IM_COL32(235, 38, 52, 255));
+
+    // Feature spec pills
+    float px = tx;
+    float py = ty + 114.0f;
+    struct HeroPill { const char* lbl; ImU32 bg; ImU32 bd; };
+    const HeroPill hpills[] = {
+        { "AMD FSR 4.1.2 ML",  IM_COL32(165, 24, 34, 220),  IM_COL32(255, 110, 120, 170) },
+        { "UP TO 16X 8K SSAA", IM_COL32(26, 62, 140, 220),  IM_COL32(115, 175, 255, 170) },
+        { "RAY-TRACING + TOD", IM_COL32(82, 34, 138, 220),  IM_COL32(190, 135, 255, 170) },
+        { "180HZ + WASAPI DSP",IM_COL32(18, 92, 68, 220),   IM_COL32(95, 225, 175, 170) }
+    };
+    for (const auto& hp : hpills) {
+        float w_used = 0.0f;
+        draw_pill_tag(dl, ImVec2(px, py), hp.lbl, hp.bg, hp.bd, IM_COL32(248, 250, 255, 255), &w_used);
+        px += w_used + 8.0f;
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + hero_h));
+
+    // 2. QUICK GRAPHICS & AMD FSR 4.1.2 PROFILES
+    draw_section_header("QUICK GRAPHICS PROFILES", "ALSO TOGGLEABLE IN-GAME VIA [F2]");
+
+    const float gap = 12.0f;
+    float card_w = (avail_w - gap * 3.0f) * 0.25f;
+    bool p_bal = (g_gs.res_scale == 0 && g_gs.screen_upscaler == 4 && g_gs.frame_gen_mode == 5);
+    bool p_4k  = (g_gs.res_scale == 8 && g_gs.screen_upscaler == 4);
+    bool p_8k  = (g_gs.res_scale == 16);
+    bool p_n64 = (g_gs.res_scale == 2 && g_gs.aspect_mode == 0 && g_gs.frame_gen_mode == 0);
+
+    if (draw_profile_card("ProfBal", "FSR 4.1.2 ML", "AUTO SCALE + RTGI", "180HZ | DYN LIGHTING", p_bal, card_w, &g_assets.cov01, &g_assets.spideyhbar)) {
+        g_gs.res_scale = 0; g_gs.screen_upscaler = 4; g_gs.sharpness = 0.60f;
+        g_gs.msaa_mode = 1; g_gs.aspect_mode = 1; g_gs.frame_gen_mode = 5;
+        g_gs.ray_tracing = true; g_gs.rt_strength = 0.55f;
+        g_gs.dynamic_lighting = true; g_gs.dyn_light_strength = 0.65f; g_gs.lighting_mood = 0;
+        g_gs.aces_tonemap = true; g_gs.bloom_enabled = true; g_gs.bloom_strength = 0.18f;
+        g_gs.color_enhance = true; g_gs.saturation = 1.22f; g_gs.overscan_mask = true;
+        save_game_settings("Applied Profile: FSR 4.1.2 ML 180Hz + Ray-Tracing");
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (draw_profile_card("Prof4K", "4K VENOM RT", "8X 4K + FSR 4.1.2", "MIDNIGHT VENOM MOOD", p_4k, card_w, &g_assets.cov05, &g_assets.venomhbar)) {
+        g_gs.res_scale = 8; g_gs.screen_upscaler = 4; g_gs.sharpness = 0.68f;
+        g_gs.msaa_mode = 1; g_gs.aspect_mode = 1; g_gs.frame_gen_mode = 5;
+        g_gs.ray_tracing = true; g_gs.rt_strength = 0.72f;
+        g_gs.dynamic_lighting = true; g_gs.dyn_light_strength = 0.75f; g_gs.lighting_mood = 1;
+        g_gs.aces_tonemap = true; g_gs.bloom_enabled = true; g_gs.bloom_strength = 0.22f;
+        g_gs.color_enhance = true; g_gs.saturation = 1.25f; g_gs.overscan_mask = true;
+        save_game_settings("Applied Profile: 4K Ultra RT + Midnight Venom Lighting");
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (draw_profile_card("Prof8K", "8K 16X ULTRA", "16X RGSS + RTGI", "8K SSAA | 180HZ", p_8k, card_w, &g_assets.cov08, &g_assets.icon_2099)) {
+        g_gs.res_scale = 16; g_gs.screen_upscaler = 4; g_gs.sharpness = 0.65f;
+        g_gs.msaa_mode = 0; g_gs.aspect_mode = 1; g_gs.frame_gen_mode = 5;
+        g_gs.ray_tracing = true; g_gs.rt_strength = 0.60f;
+        g_gs.dynamic_lighting = true; g_gs.dyn_light_strength = 0.70f; g_gs.lighting_mood = 0;
+        g_gs.aces_tonemap = true; g_gs.bloom_enabled = true; g_gs.bloom_strength = 0.18f;
+        g_gs.color_enhance = true; g_gs.saturation = 1.25f; g_gs.overscan_mask = true;
+        save_game_settings("Applied Profile: 8K 16x Ultra RGSS Supersampling + Ray-Tracing!");
+    }
+    ImGui::SameLine(0.0f, gap);
+    if (draw_profile_card("ProfN64", "CLASSIC N64", "2X NATIVE | 4:3", "30 FPS | FX OFF", p_n64, card_w, &g_assets.cov04, &g_assets.icon_parker)) {
+        g_gs.res_scale = 2; g_gs.screen_upscaler = 3; g_gs.sharpness = 0.0f;
+        g_gs.msaa_mode = 0; g_gs.aspect_mode = 0; g_gs.frame_gen_mode = 0;
+        g_gs.ray_tracing = false; g_gs.dynamic_lighting = false;
+        g_gs.aces_tonemap = false; g_gs.bloom_enabled = false; g_gs.color_enhance = false;
+        g_gs.overscan_mask = false;
+        save_game_settings("Applied Profile: Pure Authentic N64");
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 12.0f));
+
+    // 3. SYSTEM & ASSET READINESS (3 crisp balanced studio cards)
+    draw_section_header("SYSTEM & ASSET READINESS", "WASAPI STUDIO DSP AUDIO 48KHZ");
+
+    float sys_w = (avail_w - gap * 2.0f) / 3.0f;
+    const float sys_h = 144.0f;
+    auto begin_spidey_card = [&](const char* cid, float w, float h, ImU32 accent) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild(cid, ImVec2(w, h), false, ImGuiWindowFlags_NoScrollbar);
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImVec2 c1(c0.x + w, c0.y + h);
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, c1,
+            IM_COL32(10, 15, 30, 212), IM_COL32(6, 9, 20, 228),
+            IM_COL32(150, 175, 230, 185), 1.05f, accent);
+        ImGui::SetCursorPos(ImVec2(14.0f, 14.0f));
+        ImGui::BeginGroup();
+    };
+    auto end_spidey_card = [&]() {
+        ImGui::EndGroup();
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+    };
+
+    begin_spidey_card("CardROM", sys_w, sys_h, g_rom_valid && g_exe_exists ? IM_COL32(55, 210, 115, 220) : IM_COL32(235, 95, 65, 220));
+    if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(22, 24)); ImGui::SameLine(0, 8); }
+    ImGui::TextColored(ImVec4(0.62f, 0.86f, 1.0f, 1.0f), "ROM & EXECUTABLE");
+    ImGui::Spacing();
+    ImGui::TextColored(g_rom_valid ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(1.0f, 0.42f, 0.36f, 1.0f),
+        "ROM: %s", g_rom_title.c_str());
+    ImGui::TextDisabled("FORMAT: %s", g_rom_format.empty() ? "UNKNOWN" : g_rom_format.c_str());
+    ImGui::TextColored(g_exe_exists ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(1.0f, 0.72f, 0.32f, 1.0f),
+        "BINARY: %s", g_exe_exists ? "READY (RELEASE)" : "NEEDS BUILD");
+    ImGui::SetCursorPos(ImVec2(14.0f, sys_h - 36.0f));
+    if (ImGui::Button("OPEN BUILD STUDIO", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_BUILD;
+    end_spidey_card();
+
+    ImGui::SameLine(0.0f, gap);
+    begin_spidey_card("CardGfx", sys_w, sys_h, IM_COL32(230, 44, 56, 225));
+    if (g_assets.icon_2099.valid()) { ImGui::Image(g_assets.icon_2099.id(), ImVec2(22, 24)); ImGui::SameLine(0, 8); }
+    ImGui::TextColored(ImVec4(0.62f, 0.86f, 1.0f, 1.0f), "ACTIVE RENDER PIPELINE");
+    ImGui::Spacing();
+    int rw = 0, rh = 0, vram = 0;
+    describe_resolution(g_gs.res_scale, g_gs.aspect_mode, rw, rh, vram);
+    const char* up_names[] = { "AMD FSR 1.0", "LANCZOS-2 + CAS", "LINEAR + CAS", "CRISP PIXEL", "AMD FSR 4.1.2 ML" };
+    if (g_gs.res_scale <= 0) ImGui::Text("SCALE: AUTO (%dX%d)", rw, rh);
+    else                     ImGui::Text("SCALE: %dX (%dX%d)", g_gs.res_scale, rw, rh);
+    ImGui::TextColored(ImVec4(1.0f, 0.54f, 0.56f, 1.0f), "UPSCALER: %s", up_names[std::clamp(g_gs.screen_upscaler, 0, 4)]);
+    ImGui::TextDisabled("RTGI: %s | TOD: %s | AI 4X: %s",
+        g_gs.ray_tracing ? "ON" : "OFF", g_gs.time_of_day_enabled ? "ON" : "OFF", g_gs.ai_4x_textures ? "ON" : "OFF");
+    ImGui::SetCursorPos(ImVec2(14.0f, sys_h - 36.0f));
+    if (ImGui::Button("TUNE FSR 4.1.2 + 16X", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_GRAPHICS;
+    end_spidey_card();
+
+    ImGui::SameLine(0.0f, gap);
+    begin_spidey_card("CardPad", sys_w, sys_h, pad_st.connected ? IM_COL32(55, 210, 115, 220) : IM_COL32(115, 165, 245, 210));
+    if (g_assets.abutton.valid()) { ImGui::Image(g_assets.abutton.id(), ImVec2(22, 22)); ImGui::SameLine(0, 8); }
+    ImGui::TextColored(ImVec4(0.62f, 0.86f, 1.0f, 1.0f), "CONTROLLER & INPUT");
+    ImGui::Spacing();
+    if (pad_st.connected) {
+        ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "ONLINE: %.22s", pad_st.name.c_str());
+        ImGui::TextDisabled("RUMBLE: %s | DEADZONE: %.0f%%", pad_st.has_rumble ? "READY" : "NO", g_gs.controller.left_deadzone * 100.0f);
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.38f, 1.0f), "KEYBOARD + MOUSE READY");
+        ImGui::TextDisabled("HOT-PLUG XBOX / PS5 / SWITCH");
+    }
+    ImGui::TextDisabled("AUDIO: WASAPI STUDIO DSP 48KHZ");
+    ImGui::SetCursorPos(ImVec2(14.0f, sys_h - 36.0f));
+    if (ImGui::Button("TEST & REMAP CONTROLS", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_CONTROLLER;
+    end_spidey_card();
+}
+
+static void draw_page_graphics() {
+    bool dirty = false;
+    float avail_w = ImGui::GetContentRegionAvail().x;
+
+    // 1. 1x - 16x INTERNAL RESOLUTION & AMD FSR 4.1.2 HERO CARD (Refined Spider-Man Studio Panel)
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("Card16xFSR", ImVec2(avail_w, 294.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 294.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(190, 195, 240, 210), 1.05f, IM_COL32(230, 42, 54, 235));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.icon_2099.valid()) { ImGui::Image(g_assets.icon_2099.id(), ImVec2(26, 28)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "AMD FSR 4.1.2 ML  +  1X-16X UPSCALER");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine();
+    draw_badge("FIDELITYFX SDK V2.4.0", ImVec4(0.76f, 0.12f, 0.16f, 0.95f));
+
+    ImGui::Spacing();
+
+    int rw = 0, rh = 0, vram = 0;
+    std::string rdesc = describe_resolution(g_gs.res_scale, g_gs.aspect_mode, rw, rh, vram);
+
+    const float inner_w = avail_w - 32.0f;
+    ImGui::SetNextItemWidth(inner_w - 165.0f);
+    if (ImGui::SliderInt("Internal Scale", &g_gs.res_scale, 0, 16, rdesc.c_str())) {
+        dirty = true;
+    }
+
+    ImGui::TextDisabled("Scale Presets:");
+    const int scales[] = { 0, 1, 2, 4, 6, 8, 10, 12, 16 };
+    const char* s_lbls[] = { "Auto", "1x", "2x", "4x (1080p)", "6x (1440p)", "8x (4K)", "10x (5K)", "12x (6K)", "16x (8K FSR)" };
+    for (int i = 0; i < 9; ++i) {
+        ImGui::SameLine();
+        bool active = (g_gs.res_scale == scales[i]);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.86f, 0.14f, 0.19f, 1.0f));
+        if (ImGui::SmallButton(s_lbls[i])) {
+            g_gs.res_scale = scales[i];
+            if (scales[i] >= 8) g_gs.msaa_mode = 0;
+            dirty = true;
+        }
+        if (active) ImGui::PopStyleColor();
+    }
+
+    ImGui::Spacing();
+    float bar_frac = (g_gs.res_scale <= 0) ? 0.28f : (static_cast<float>(g_gs.res_scale) / 16.0f);
+    char meter_txt[128];
+    snprintf(meter_txt, sizeof(meter_txt), "TARGET: %dx%d  |  VRAM: ~%d MB%s",
+        rw, rh, vram, g_gs.res_scale >= 12 ? "  |  2X SSAA" : "");
+    ImVec2 hb0 = ImGui::GetCursorScreenPos();
+    ImVec2 hb1(hb0.x + inner_w, hb0.y + 24.0f);
+    draw_spidey_hud_bar(ImGui::GetWindowDrawList(), g_assets, hb0, hb1, bar_frac, meter_txt, g_gs.res_scale >= 12);
+    ImGui::Dummy(ImVec2(inner_w, 26.0f));
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("ML & Spatial Screen Upscaler Pipeline (FidelityFX SDK v2.4.0):");
+    struct UpCard { int mode; const char* name; const char* desc; };
+    const UpCard up_cards[5] = {
+        { 4, "AMD FSR 4.1.2",   "ML Super-Res" },
+        { 0, "AMD FSR 1.0",     "EASU + RCAS" },
+        { 1, "Lanczos-2 + CAS", "16-Tap Sinc" },
+        { 2, "Linear + CAS",    "Bilinear + CAS" },
+        { 3, "Crisp Pixel",     "Nearest Pixel" }
+    };
+    float ucw = (inner_w - 32.0f) * 0.20f;
+    for (int u = 0; u < 5; ++u) {
+        if (u > 0) ImGui::SameLine(0.0f, 8.0f);
+        bool sel = (g_gs.screen_upscaler == up_cards[u].mode);
+        ImGui::PushStyleColor(ImGuiCol_Button, sel ? ImVec4(0.82f, 0.14f, 0.18f, 1.0f) : ImVec4(0.11f, 0.16f, 0.26f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_Border, sel ? ImVec4(1.0f, 0.42f, 0.45f, 1.0f) : ImVec4(0.26f, 0.34f, 0.50f, 0.50f));
+        std::string btn_lbl = std::string(up_cards[u].name) + "\n" + up_cards[u].desc + "##up" + std::to_string(up_cards[u].mode);
+        if (ImGui::Button(btn_lbl.c_str(), ImVec2(ucw, 48.0f))) {
+            g_gs.screen_upscaler = up_cards[u].mode;
+            dirty = true;
+        }
+        ImGui::PopStyleColor(2);
+    }
+
+    ImGui::Spacing();
+    ImGui::SetNextItemWidth(inner_w * 0.34f);
+    if (ImGui::SliderFloat("RCAS Sharpness", &g_gs.sharpness, 0.0f, 1.0f, "%.2f")) dirty = true;
+    ImGui::SameLine(0.0f, 18.0f);
+    if (ImGui::Checkbox("4x AI Textures (F6)", &g_gs.ai_4x_textures)) dirty = true;
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::Button("Packs Folder", ImVec2(130.0f, 26.0f))) {
+        fs::create_directories(kPacksDir);
+        ShellExecuteA(nullptr, "open", kPacksDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    // 2. LOWER TWO COLUMNS: DISPLAY & RAY-TRACING (Left) | POST-FX COLOR STUDIO (Right)
+    float half_w = (avail_w - 14.0f) * 0.5f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardDispFG", ImVec2(half_w, 386.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 386.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(95, 165, 255, 210));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.venomhbar.valid()) { ImGui::Image(g_assets.venomhbar.id(), ImVec2(24, 26)); ImGui::SameLine(0, 6); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "RAY-TRACING, LIGHTING & DISPLAY");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    const float col_inner = half_w - 32.0f;
+    const float combo_w   = col_inner - 165.0f;
+
+    if (ImGui::Checkbox("Ray-Traced Reflections & RTGI", &g_gs.ray_tracing)) dirty = true;
+    ImGui::SameLine(col_inner - 135.0f + 16.0f);
+    ImGui::BeginDisabled(!g_gs.ray_tracing);
+    ImGui::SetNextItemWidth(135.0f);
+    if (ImGui::SliderFloat("##rt_s", &g_gs.rt_strength, 0.0f, 1.0f, "RT %.2f")) dirty = true;
+    ImGui::EndDisabled();
+
+    if (ImGui::Checkbox("Dynamic 3D Lighting & Specular", &g_gs.dynamic_lighting)) dirty = true;
+    ImGui::SameLine(col_inner - 135.0f + 16.0f);
+    ImGui::BeginDisabled(!g_gs.dynamic_lighting);
+    ImGui::SetNextItemWidth(135.0f);
+    if (ImGui::SliderFloat("##dl_s", &g_gs.dyn_light_strength, 0.0f, 1.0f, "Light %.2f")) dirty = true;
+    ImGui::EndDisabled();
+
+    const char* mood_items[] = { "Evening / NYC Sunset", "Night / Midnight Venom", "Day / Crisp Noon", "Cyber Neon Night", "Warm Afternoon" };
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::Combo("Lighting Mood", &g_gs.lighting_mood, mood_items, 5)) dirty = true;
+
+    if (ImGui::Checkbox("Time of Day (PC Clock)", &g_gs.time_of_day_enabled)) dirty = true;
+    ImGui::SameLine(col_inner - 135.0f + 16.0f);
+    ImGui::BeginDisabled(!g_gs.time_of_day_enabled);
+    ImGui::SetNextItemWidth(135.0f);
+    const char* tod_items[] = { "Auto Clock", "Day", "Afternoon", "Evening", "Night" };
+    if (ImGui::Combo("##tod_l", &g_gs.time_of_day_mode, tod_items, 5)) dirty = true;
+    ImGui::EndDisabled();
+
+    ImGui::Separator();
+    if (ImGui::Checkbox("Borderless Fullscreen (F11 / Alt+Enter)", &g_gs.fullscreen)) dirty = true;
+    const char* aspect_items[] = { "4:3 Original N64", "16:9 Widescreen Expand" };
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::Combo("Aspect Ratio", &g_gs.aspect_mode, aspect_items, 2)) dirty = true;
+
+    const char* fg_items[] = {
+        "Off - Native 30 FPS", "60 FPS (2x Interp)", "120 FPS (4x Interp)",
+        "180 FPS (6x Interp)", "240 FPS (8x Interp)", "Auto Refresh Rate"
+    };
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::Combo("Frame Gen", &g_gs.frame_gen_mode, fg_items, 6)) dirty = true;
+
+    const char* msaa_items[] = { "Off", "2x MSAA (Rec.)", "4x MSAA (High)", "8x MSAA (Ultra)" };
+    ImGui::SetNextItemWidth(combo_w);
+    if (ImGui::Combo("Anti-Aliasing", &g_gs.msaa_mode, msaa_items, 4)) dirty = true;
+
+    if (ImGui::Checkbox("Triple Buffering", &g_gs.triple_buffering)) dirty = true;
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Remove Black VI Borders", &g_gs.remove_black_borders)) dirty = true;
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::SameLine(0.0f, 14.0f);
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardPostFX", ImVec2(half_w, 386.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 386.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(235, 175, 72, 210));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.spideyhbar.valid()) { ImGui::Image(g_assets.spideyhbar.id(), ImVec2(24, 26)); ImGui::SameLine(0, 6); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "POST-FX & COMIC COLOR TOGGLES");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    const float pfx_w = half_w - 32.0f;
+    if (ImGui::Checkbox("ACES Filmic Tone Mapping", &g_gs.aces_tonemap)) dirty = true;
+    if (ImGui::Checkbox("Atmospheric Bloom", &g_gs.bloom_enabled)) dirty = true;
+    ImGui::SameLine(pfx_w - 175.0f + 16.0f);
+    ImGui::BeginDisabled(!g_gs.bloom_enabled);
+    ImGui::SetNextItemWidth(175.0f);
+    if (ImGui::SliderFloat("##bloom_s", &g_gs.bloom_strength, 0.0f, 0.60f, "Strength %.2f")) dirty = true;
+    ImGui::EndDisabled();
+
+    if (ImGui::Checkbox("Enhanced Color Grading", &g_gs.color_enhance)) dirty = true;
+    ImGui::BeginDisabled(!g_gs.color_enhance);
+    ImGui::SetNextItemWidth(pfx_w - 115.0f);
+    if (ImGui::SliderFloat("Saturation", &g_gs.saturation, 0.50f, 1.80f, "%.2f")) dirty = true;
+    ImGui::SetNextItemWidth(pfx_w - 115.0f);
+    if (ImGui::SliderFloat("Contrast", &g_gs.contrast, 0.75f, 1.40f, "%.2f")) dirty = true;
+    ImGui::SetNextItemWidth(pfx_w - 115.0f);
+    if (ImGui::SliderFloat("Brightness", &g_gs.brightness, -0.20f, 0.20f, "%+.2f")) dirty = true;
+    ImGui::EndDisabled();
+
+    if (ImGui::Checkbox("Top Overscan Mask", &g_gs.overscan_mask)) dirty = true;
+    ImGui::SameLine(pfx_w - 175.0f + 16.0f);
+    ImGui::BeginDisabled(!g_gs.overscan_mask);
+    ImGui::SetNextItemWidth(175.0f);
+    float crop_pct = g_gs.top_overscan_crop * 100.0f;
+    if (ImGui::SliderFloat("##crop_s", &crop_pct, 0.0f, 3.0f, "%.2f%%")) {
+        g_gs.top_overscan_crop = crop_pct * 0.01f;
+        dirty = true;
+    }
+    ImGui::EndDisabled();
+
+    // Live interactive comic color swatch preview!
+    ImGui::Spacing();
+    ImVec2 sp0 = ImGui::GetCursorScreenPos();
+    float sw = pfx_w;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec4 base_swatches[5] = {
+        { 0.82f, 0.14f, 0.18f, 1.0f },
+        { 0.12f, 0.28f, 0.78f, 1.0f },
+        { 0.94f, 0.76f, 0.30f, 1.0f },
+        { 0.22f, 0.62f, 0.78f, 1.0f },
+        { 0.24f, 0.74f, 0.38f, 1.0f }
+    };
+    float cell = sw / 5.0f;
+    float eff_c = g_gs.color_enhance ? g_gs.contrast : 1.0f;
+    float eff_b = g_gs.color_enhance ? g_gs.brightness : 0.0f;
+    float eff_s = g_gs.color_enhance ? g_gs.saturation : 1.0f;
+    for (int s = 0; s < 5; ++s) {
+        float r = std::clamp((base_swatches[s].x - 0.5f) * eff_c + 0.5f + eff_b, 0.0f, 1.0f);
+        float g = std::clamp((base_swatches[s].y - 0.5f) * eff_c + 0.5f + eff_b, 0.0f, 1.0f);
+        float b = std::clamp((base_swatches[s].z - 0.5f) * eff_c + 0.5f + eff_b, 0.0f, 1.0f);
+        if (g_gs.aces_tonemap) {
+            auto aces = [](float x) { x *= 1.12f; return std::clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f); };
+            r = r * 0.45f + aces(r) * 0.55f;
+            g = g * 0.45f + aces(g) * 0.55f;
+            b = b * 0.45f + aces(b) * 0.55f;
+        }
+        float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+        r = std::clamp(luma + (r - luma) * eff_s, 0.0f, 1.0f);
+        g = std::clamp(luma + (g - luma) * eff_s, 0.0f, 1.0f);
+        b = std::clamp(luma + (b - luma) * eff_s, 0.0f, 1.0f);
+        dl->AddRectFilled(ImVec2(sp0.x + s * cell + 2.0f, sp0.y), ImVec2(sp0.x + (s + 1) * cell - 2.0f, sp0.y + 18.0f),
+            IM_COL32(static_cast<int>(r * 255), static_cast<int>(g * 255), static_cast<int>(b * 255), 255), 4.0f);
+    }
+    ImGui::Dummy(ImVec2(sw, 22.0f));
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    if (dirty) save_game_settings("Graphics settings synced to spidey_settings.json");
+}
+
+static void draw_page_controller(const SpideyControllerStatus& st) {
+    SpideyControllerConfig ccfg = spidey_input_get_config();
+    bool ctrl_dirty = false;
+    float avail_w = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardPadLive", ImVec2(avail_w, 236.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 236.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(95, 175, 255, 215));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.abutton.valid()) { ImGui::Image(g_assets.abutton.id(), ImVec2(24, 24)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "LIVE CONTROLLER STUDIO");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine();
+    if (st.connected) {
+        draw_badge(st.name.c_str(), ImVec4(0.12f, 0.52f, 0.28f, 0.95f));
+    } else {
+        draw_badge("No Controller Connected (Hot-Plug Ready)", ImVec4(0.65f, 0.38f, 0.10f, 0.95f));
+    }
+    ImGui::Separator();
+
+    draw_analog_stick_pad("Left Stick (Move)", st.raw_lx, st.raw_ly, ccfg.left_deadzone);
+    ImGui::SameLine(0, 22.0f);
+    draw_analog_stick_pad("Right Stick (C-Btns)", st.raw_rx, st.raw_ry, 0.45f);
+    ImGui::SameLine(0, 26.0f);
+
+    ImGui::BeginGroup();
+    ImGui::TextColored(ImVec4(0.75f, 0.88f, 1.0f, 1.0f), "IN-GAME BUTTONS & TRIGGERS");
+    // Authentic In-Game A / B / X / D-Pad live sprites!
+    auto draw_live_sp = [&](const SpideySprite& sp, bool lit, float sz) {
+        if (!sp.valid()) return;
+        ImVec4 tint = lit ? ImVec4(1.0f, 1.0f, 0.55f, 1.0f) : ImVec4(0.55f, 0.62f, 0.78f, 0.80f);
+        ImGui::ImageWithBg(sp.id(), ImVec2(sz, sz), ImVec2(0,0), ImVec2(1,1), ImVec4(0,0,0,0), tint);
+    };
+    draw_live_sp(g_assets.abutton, (st.active_n64_buttons & 0x8000u) != 0, 26.0f); ImGui::SameLine(0, 6);
+    draw_live_sp(g_assets.bbutton, (st.active_n64_buttons & 0x4000u) != 0, 26.0f); ImGui::SameLine(0, 6);
+    draw_live_sp(g_assets.buttons, (st.active_n64_buttons & 0x2000u) != 0, 26.0f); ImGui::SameLine(0, 10);
+    draw_live_sp(g_assets.padu, (st.active_n64_buttons & 0x0800u) != 0, 24.0f); ImGui::SameLine(0, 4);
+    draw_live_sp(g_assets.padd, (st.active_n64_buttons & 0x0400u) != 0, 24.0f); ImGui::SameLine(0, 4);
+    draw_live_sp(g_assets.padl, (st.active_n64_buttons & 0x0200u) != 0, 24.0f); ImGui::SameLine(0, 4);
+    draw_live_sp(g_assets.padr, (st.active_n64_buttons & 0x0100u) != 0, 24.0f);
+
+    ImVec2 lt0 = ImGui::GetCursorScreenPos();
+    draw_spidey_hud_bar(ImGui::GetWindowDrawList(), g_assets, lt0, ImVec2(lt0.x + 205.0f, lt0.y + 18.0f), st.raw_lt, "LT TRIGGER");
+    ImGui::Dummy(ImVec2(205.0f, 20.0f));
+    ImVec2 rt0 = ImGui::GetCursorScreenPos();
+    draw_spidey_hud_bar(ImGui::GetWindowDrawList(), g_assets, rt0, ImVec2(rt0.x + 205.0f, rt0.y + 18.0f), st.raw_rt, "RT TRIGGER");
+    ImGui::Dummy(ImVec2(205.0f, 20.0f));
+
+    ImGui::SetNextItemWidth(205.0f);
+    if (ImGui::SliderFloat("DEADZONE", &ccfg.left_deadzone, 0.05f, 0.40f, "%.2f")) ctrl_dirty = true;
+    if (ImGui::Checkbox("INVERT Y", &ccfg.invert_y)) ctrl_dirty = true;
+    ImGui::SameLine();
+    if (ImGui::Checkbox("R-STICK C", &ccfg.right_stick_c_buttons)) ctrl_dirty = true;
+    ImGui::EndGroup();
+
+    ImGui::SameLine(0, 24.0f);
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("Rumble Pak");
+    if (ImGui::Checkbox("Enable Vibration", &ccfg.rumble_enabled)) ctrl_dirty = true;
+    ImGui::SetNextItemWidth(160.0f);
+    float rpct = ccfg.rumble_strength * 100.0f;
+    if (ImGui::SliderFloat("Strength", &rpct, 10.0f, 100.0f, "%.0f%%")) {
+        ccfg.rumble_strength = rpct * 0.01f;
+        ctrl_dirty = true;
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("Test Vibration", ImVec2(150.0f, 30.0f))) {
+        spidey_input_set_config(ccfg);
+        spidey_input_set_rumble(0, true);
+        show_toast("Sent Rumble Pak pulse to Controller 1!");
+        std::thread([]() {
+            Sleep(260);
+            spidey_input_set_rumble(0, false);
+        }).detach();
+    }
+    if (ImGui::Button("Reset Defaults", ImVec2(150.0f, 26.0f))) {
+        spidey_input_cancel_remap();
+        spidey_input_reset_defaults(ccfg);
+        ctrl_dirty = true;
+        show_toast("Controller bindings reset to defaults");
+    }
+    ImGui::EndGroup();
+
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    int remap_act = -1;
+    bool remap_sec = false;
+    bool is_remapping = spidey_input_is_remapping(&remap_act, &remap_sec);
+    if (is_remapping) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.55f, 0.10f, 0.15f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
+        ImGui::BeginChild("RemapBanner", ImVec2(avail_w, 42.0f), true);
+        ImGui::TextColored(ImVec4(1.0f, 0.96f, 0.55f, 1.0f),
+            "PRESS ANY CONTROLLER BUTTON, D-PAD, TRIGGER, OR RIGHT STICK FOR [%s - %s]...",
+            spidey_action_name(remap_act), remap_sec ? "Secondary" : "Primary");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel (Esc)")) spidey_input_cancel_remap();
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+        ImGui::Spacing();
+    }
+
+    float tbl_h = std::max(180.0f, ImGui::GetContentRegionAvail().y - 6.0f);
+    ImGuiTableFlags tflags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
+    if (ImGui::BeginTable("LauncherRemapTbl", 4, tflags, ImVec2(avail_w, tbl_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("N64 Button", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableSetupColumn("Spider-Man Action", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Primary Binding", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+        ImGui::TableSetupColumn("Secondary Binding", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+        ImGui::TableHeadersRow();
+
+        for (int i = 0; i < SPIDEY_ACT_COUNT; ++i) {
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+
+            ImGui::TableSetColumnIndex(0);
+            bool pressed = (st.active_n64_buttons & spidey_action_bit(i)) != 0;
+            if (pressed) ImGui::TextColored(ImVec4(0.35f, 1.0f, 0.50f, 1.0f), "> %s", spidey_action_name(i));
+            else         ImGui::TextUnformatted(spidey_action_name(i));
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextDisabled("%s", spidey_action_desc(i));
+
+            ImGui::TableSetColumnIndex(2);
+            bool wp = is_remapping && remap_act == i && !remap_sec;
+            std::string pl = wp ? "Listening..." : spidey_pad_input_name(ccfg.primary[i]);
+            if (ImGui::Button((pl + "##P").c_str(), ImVec2(150.0f, 0.0f))) spidey_input_begin_remap(i, false);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X##CP")) { ccfg.primary[i] = PAD_NONE; ctrl_dirty = true; }
+
+            ImGui::TableSetColumnIndex(3);
+            bool ws = is_remapping && remap_act == i && remap_sec;
+            std::string sl = ws ? "Listening..." : spidey_pad_input_name(ccfg.secondary[i]);
+            if (ImGui::Button((sl + "##S").c_str(), ImVec2(150.0f, 0.0f))) spidey_input_begin_remap(i, true);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X##CS")) { ccfg.secondary[i] = PAD_NONE; ctrl_dirty = true; }
+
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    if (ctrl_dirty) {
+        g_gs.controller = ccfg;
+        spidey_input_set_config(ccfg);
+        save_game_settings("Controller mapping saved!");
+    }
+}
+
+static void draw_page_build() {
+    float avail_w = ImGui::GetContentRegionAvail().x;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardBuildPaths", ImVec2(avail_w, 194.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 194.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(230, 42, 54, 220));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "RECOMPILATION & BUILD PATHS");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
+    ImGui::TextDisabled("Target N64 ROM (.z64 / .v64 / .n64)");
+    ImGui::SetNextItemWidth(avail_w - 205.0f);
+    if (ImGui::InputText("##rom", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
+    ImGui::SameLine();
+    if (ImGui::Button("Select ROM...", ImVec2(155.0f, 0.0f))) {
+        nfdu8char_t* outPath = nullptr;
+        nfdu8filteritem_t filters[1] = { { "N64 ROMs", "z64,v64,n64" } };
+        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
+            g_bcfg.rom_path = outPath;
+            NFD_FreePathU8(outPath);
+            save_build_cfg();
+            refresh_environment_status();
+            add_log("[OK] Selected ROM: " + g_bcfg.rom_path);
+            show_toast("ROM path updated");
+        }
+    }
+
+    char sym_buf[512]; strncpy_s(sym_buf, g_bcfg.symbols_path.c_str(), sizeof(sym_buf) - 1);
+    ImGui::TextDisabled("Symbol Map (.txt / .syms)");
+    ImGui::SetNextItemWidth(avail_w - 205.0f);
+    if (ImGui::InputText("##sym", sym_buf, sizeof(sym_buf))) { g_bcfg.symbols_path = sym_buf; save_build_cfg(); }
+    ImGui::SameLine();
+    if (ImGui::Button("Select Symbols...", ImVec2(155.0f, 0.0f))) {
+        nfdu8char_t* outPath = nullptr;
+        nfdu8filteritem_t filters[1] = { { "Symbol Files", "txt,syms" } };
+        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
+            g_bcfg.symbols_path = outPath;
+            NFD_FreePathU8(outPath);
+            save_build_cfg();
+            add_log("[OK] Selected Symbols: " + g_bcfg.symbols_path);
+            show_toast("Symbols path updated");
+        }
+    }
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    ImGui::BeginDisabled(g_busy.load());
+    float bw = (avail_w - 20.0f) / 3.0f;
+    if (ImGui::Button("Decompile & Recompile All", ImVec2(bw, 40.0f))) start_build_pipeline(true, true, false);
+    ImGui::SameLine();
+    if (ImGui::Button("Rebuild HD Executable Only", ImVec2(bw, 40.0f))) start_build_pipeline(false, true, false);
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.54f, 0.28f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.36f, 1.0f));
+    if (ImGui::Button("Rebuild & Play Game", ImVec2(bw, 40.0f))) start_build_pipeline(false, true, true);
+    ImGui::PopStyleColor(2);
+    ImGui::EndDisabled();
+
+    ImGui::Spacing();
+    ImGui::ProgressBar(g_progress.load(), ImVec2(-1, 22.0f), g_status.c_str());
+    ImGui::Spacing();
+
+    ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f), "Build & Recompilation Terminal");
+    ImGui::SameLine(avail_w - 165.0f);
+    if (ImGui::SmallButton("Copy Log")) {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        std::string all;
+        for (const auto& l : g_logs) all += l + "\n";
+        ImGui::SetClipboardText(all.c_str());
+        show_toast("Copied build log to clipboard");
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        g_logs.clear();
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.04f, 0.07f, 0.96f));
+    ImGui::BeginChild("BuildTerm", ImVec2(avail_w, ImGui::GetContentRegionAvail().y - 4.0f), true);
+    if (g_font_mono) ImGui::PushFont(g_font_mono);
+    {
+        std::lock_guard<std::mutex> lk(g_log_mtx);
+        for (const auto& l : g_logs) {
+            ImVec4 col(0.78f, 0.86f, 0.96f, 1.0f);
+            if (l.find("[OK]") != std::string::npos)         col = ImVec4(0.35f, 0.95f, 0.55f, 1.0f);
+            else if (l.find("[ERROR]") != std::string::npos) col = ImVec4(1.00f, 0.36f, 0.36f, 1.0f);
+            else if (l.find("[WARN]") != std::string::npos)  col = ImVec4(1.00f, 0.78f, 0.32f, 1.0f);
+            else if (l.find("[RUN]") != std::string::npos || l.find("[LAUNCH]") != std::string::npos)
+                col = ImVec4(0.45f, 0.85f, 1.00f, 1.0f);
+            ImGui::TextColored(col, "%s", l.c_str());
+        }
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20.0f && !g_logs.empty()) {
+            ImGui::SetScrollHereY(1.0f);
+        }
+    }
+    if (g_font_mono) ImGui::PopFont();
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
+static void draw_page_hotkeys() {
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    float half_w = (avail_w - 14.0f) * 0.5f;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardKeys", ImVec2(half_w, 376.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 376.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(95, 165, 255, 215));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.webcart.valid()) { ImGui::Image(g_assets.webcart.id(), ImVec2(24, 24)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "IN-GAME HOTKEYS");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+    const char* hk[][2] = {
+        { "F2 / HOME",         "In-Game Graphics, Audio & Controls" },
+        { "F11 / ALT+ENTER",   "Toggle Borderless Fullscreen" },
+        { "F6",                "Toggle 4x GPU AI Textures" },
+        { "F1",                "Toggle RT64 Developer Inspector" },
+        { "WASD / ARROWS",     "Move Spider-Man (Keyboard)" },
+        { "ENTER / SPACE / Z", "Start / Jump / Punch / Web Zip" }
+    };
+    for (auto& r : hk) {
+        draw_badge(r[0], ImVec4(0.16f, 0.24f, 0.42f, 0.96f), ImVec4(1.0f, 0.92f, 0.55f, 1.0f));
+        ImGui::SameLine(196.0f);
+        ImGui::PushTextWrapPos(half_w - 18.0f);
+        ImGui::TextWrapped("%s", r[1]);
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+    }
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::SameLine(0.0f, 14.0f);
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardFolders", ImVec2(half_w, 376.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 376.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(230, 42, 54, 220));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.venomhbar.valid()) { ImGui::Image(g_assets.venomhbar.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "PROJECT FOLDERS & ARTWORK");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+    const float btn_w = half_w - 32.0f;
+    if (ImGui::Button("Open Project Root Folder", ImVec2(btn_w, 30.0f))) {
+        ShellExecuteA(nullptr, "open", kProjectRoot.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (ImGui::Button("Open HD Texture Packs Folder", ImVec2(btn_w, 30.0f))) {
+        fs::create_directories(kPacksDir);
+        ShellExecuteA(nullptr, "open", kPacksDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (ImGui::Button("Open spidey_settings.json", ImVec2(btn_w, 30.0f))) {
+        save_game_settings();
+        ShellExecuteA(nullptr, "open", kSettingsPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (ImGui::Button("Open Bug Report Log (spidey_bug_report.log)", ImVec2(btn_w, 30.0f))) {
+        ShellExecuteA(nullptr, "open", spidey_buglog_get_path(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (ImGui::Button("Open Build Release / Log Folder", ImVec2(btn_w, 30.0f))) {
+        ShellExecuteA(nullptr, "open", spidey_buglog_get_dir(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextDisabled("Launcher Background Artwork:");
+    float dim_pct = g_bcfg.bg_dim * 100.0f;
+    ImGui::SetNextItemWidth(btn_w - 125.0f);
+    if (ImGui::SliderFloat("Background Dim", &dim_pct, 10.0f, 75.0f, "%.0f%%")) {
+        g_bcfg.bg_dim = dim_pct * 0.01f;
+        save_build_cfg();
+    }
+    if (ImGui::Button("Change Background Image...", ImVec2(btn_w, 28.0f))) {
+        nfdu8char_t* outPath = nullptr;
+        nfdu8filteritem_t filters[1] = { { "Images", "jpg,jpeg,png,bmp" } };
+        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
+            g_bcfg.bg_image_path = outPath;
+            NFD_FreePathU8(outPath);
+            if (load_background_texture(g_ren_ptr, g_bcfg.bg_image_path)) {
+                save_build_cfg();
+                show_toast("Updated Launcher background image!");
+            }
+        }
+    }
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardAbout", ImVec2(avail_w, 122.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 122.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(235, 175, 72, 200));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.44f, 0.46f, 1.0f), "SPIDER-MAN (2000) N64 HD RECOMPILATION ENGINE");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::PushTextWrapPos(avail_w - 20.0f);
+    ImGui::TextWrapped(
+        "Powered by N64Recomp + N64ModernRuntime + RT64 with decoupled 30Hz native physics and up to 240Hz "
+        "3D transform interpolation, 1x-16x (8K) SSAA scaling, AMD FidelityFX FSR 4.1.2 ML, Ray-Tracing & Dynamic "
+        "Time-of-Day lighting, native WASAPI Studio DSP 48kHz audio, and full SDL2 hot-plug controller remapping.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
+} // namespace
+
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
+    char* fakeArgv[2] = { const_cast<char*>("SpideyLauncher.exe"), lpCmdLine ? lpCmdLine : const_cast<char*>("") };
+    int fakeArgc = (lpCmdLine && lpCmdLine[0]) ? 2 : 1;
+    spidey_buglog_init("SpideyLauncher", fakeArgc, fakeArgv, true);
+    spidey_buglog_install_crash_handlers();
+    spidey_buglog_dump_system_info();
+    spidey_buglog_dump_file("spidey_settings.json", kSettingsPath.c_str());
+
+    if (lpCmdLine) {
+        const char* p = std::strstr(lpCmdLine, "--page=");
+        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
+    }
+
+    SDL_SetMainReady();
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) != 0) {
+        spidey_buglog_write(SPIDEY_LOG_ERROR, "SDL", "Launcher SDL_Init FAILED: %s", SDL_GetError());
+        spidey_buglog_shutdown("Launcher aborted: SDL_Init failed");
+        return 1;
+    }
+    NFD_Init();
+
+    spidey_input_init();
+    load_build_cfg();
+    load_game_settings();
+    refresh_environment_status();
+
+    SDL_Window* win = SDL_CreateWindow(
+        "Spider-Man (2000) HD  |  Recompiled Studio Launcher",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        1280, 820,
+        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
+    );
+    SDL_SetWindowMinimumSize(win, 1060, 680);
+    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    if (!ren) return 2;
+    g_ren_ptr = ren;
+    load_background_texture(ren, g_bcfg.bg_image_path);
+    g_assets.load_all(ren, kGameUiDir);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    // 100% Authentic In-Game Spider-Man (2000) N64 Bitmap Fonts (ZERO Windows system fonts!)
+    bool ok_ui   = g_spidey_ui_font_data.load_mempak(kGameUiDir);
+    bool ok_evil = g_spidey_evil_font_data.load_evil(kGameUiDir);
+    if (ok_ui) {
+        g_font_body = AddSpideyBitmapFont(io.Fonts, &g_spidey_ui_font_data, 12.5f, "SpideyMempakUI");
+        g_font_mono = AddSpideyBitmapFont(io.Fonts, &g_spidey_ui_font_data, 11.5f, "SpideyMempakLog");
+    }
+    if (!g_font_body) g_font_body = io.Fonts->AddFontDefault();
+    if (ok_evil) {
+        g_font_h2    = AddSpideyBitmapFont(io.Fonts, &g_spidey_evil_font_data, 18.0f, "SpideyEvilH2");
+        g_font_title = AddSpideyBitmapFont(io.Fonts, &g_spidey_evil_font_data, 29.0f, "SpideyEvilTitle");
+    } else if (ok_ui) {
+        g_font_h2    = AddSpideyBitmapFont(io.Fonts, &g_spidey_ui_font_data, 16.0f, "SpideyUIH2");
+        g_font_title = AddSpideyBitmapFont(io.Fonts, &g_spidey_ui_font_data, 24.0f, "SpideyUITitle");
+    }
+
+    apply_spidey_launcher_theme();
+    ImGui_ImplSDL2_InitForSDLRenderer(win, ren);
+    ImGui_ImplSDLRenderer2_Init(ren);
+
+    add_log("[OK] Spider-Man (2000) HD Studio Launcher initialized (100% In-Game N64 UI Assets).");
+    add_log("[OK] Settings synchronized with spidey_settings.json (AMD FSR 4.1.2 ML + 16x + RTGI).");
+
+    static bool s_launcher_running = true;
+    s_launcher_running = true;
+    spidey_input_set_callbacks(
+        []() { s_launcher_running = false; },
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        [](SDL_Event* ev) -> bool {
+            if (!ev) return false;
+            ImGui_ImplSDL2_ProcessEvent(ev);
+            if (ev->type == SDL_QUIT) s_launcher_running = false;
+            if (ev->type == SDL_KEYDOWN && ev->key.keysym.sym == SDLK_ESCAPE && spidey_input_is_remapping(nullptr, nullptr)) {
+                spidey_input_cancel_remap();
+            }
+            return false;
+        }
+    );
+
+    Uint64 start_ticks = SDL_GetPerformanceCounter();
+    Uint64 freq = SDL_GetPerformanceFrequency();
+
+    while (s_launcher_running) {
+        spidey_input_poll();
+        if (spidey_input_consume_remap_completed()) {
+            g_gs.controller = spidey_input_get_config();
+            save_game_settings("Controller binding updated & saved!");
+        }
+        SpideyControllerStatus pad_st = spidey_input_get_status();
+
+        float elapsed = static_cast<float>(SDL_GetPerformanceCounter() - start_ticks) / static_cast<float>(freq);
+        if (g_toast_timer > 0.0f) g_toast_timer = std::max(0.0f, g_toast_timer - io.DeltaTime);
+
+        ImGui_ImplSDLRenderer2_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+
+        ImDrawList* bg_dl = ImGui::GetBackgroundDrawList();
+        draw_animated_web_backdrop(bg_dl, ImVec2(0, 0), io.DisplaySize, elapsed, io.MousePos, g_active_tab == TAB_HOME);
+
+        const float nav_w  = 244.0f;
+        const float dock_h = 82.0f;
+
+        // LEFT NAVIGATION RAIL (Sleek Studio Sidebar with Authentic Spider-Man Assets!)
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(nav_w, io.DisplaySize.y - dock_h));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 14.0f));
+        ImGui::Begin("NavRail", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+
+        ImDrawList* rdl = ImGui::GetWindowDrawList();
+        // Clean obsidian sidebar backdrop with crisp right vertical hairline + subtle top metallic frame
+        rdl->AddRectFilledMultiColor(ImVec2(0.0f, 0.0f), ImVec2(nav_w, io.DisplaySize.y - dock_h),
+            IM_COL32(7, 10, 22, 224), IM_COL32(9, 13, 28, 212),
+            IM_COL32(6, 9, 19, 232),  IM_COL32(7, 10, 22, 238));
+        rdl->AddLine(ImVec2(nav_w - 1.0f, 0.0f), ImVec2(nav_w - 1.0f, io.DisplaySize.y - dock_h), IM_COL32(130, 160, 225, 78), 1.0f);
+
+        // Single prominent Spider-Man (2000) Banner Logo in the sidebar header
+        if (g_assets.spiderban.valid()) {
+            ImVec2 lp0(22.0f, 16.0f);
+            ImVec2 lp1(nav_w - 22.0f, 80.0f);
+            rdl->AddImage(g_assets.spiderban.id(), lp0, lp1);
+        }
+        ImFont* mf_nav = g_font_mono ? g_font_mono : g_font_body;
+        const char* ver_str = "RECOMPILED STUDIO  V2.4";
+        ImVec2 vsz = mf_nav->CalcTextSizeA(10.0f, FLT_MAX, 0.0f, ver_str);
+        rdl->AddText(mf_nav, 10.0f, ImVec2((nav_w - vsz.x) * 0.5f, 86.0f), IM_COL32(145, 175, 225, 195), ver_str);
+        rdl->AddRectFilledMultiColor(ImVec2(18.0f, 106.0f), ImVec2(nav_w - 18.0f, 108.0f),
+            IM_COL32(230, 42, 54, 0), IM_COL32(230, 42, 54, 215),
+            IM_COL32(230, 42, 54, 215), IM_COL32(230, 42, 54, 0));
+
+        ImGui::SetCursorPos(ImVec2(14.0f, 122.0f));
+
+        struct NavItem { int tab; const char* label; const char* sub; const SpideySprite* icon; };
+        const NavItem navs[] = {
+            { TAB_HOME,       "HOME & PLAY",       "PROFILES & STATUS",  &g_assets.spideyhbar },
+            { TAB_GRAPHICS,   "FSR 4.1.2 + 16X",   "UPSCALER & RTGI",    &g_assets.icon_2099 },
+            { TAB_CONTROLLER, "CONTROLS",          "LIVE TEST & REMAP",  &g_assets.abutton },
+            { TAB_BUILD,      "BUILD STUDIO",      "ROM & CMAKE",        &g_assets.icon_armor },
+            { TAB_HOTKEYS,    "HOTKEYS & BG",      "PATHS & VENOM BG",   &g_assets.webcart }
+        };
+        for (const auto& n : navs) {
+            bool active = (g_active_tab == n.tab);
+            ImVec2 np0 = ImGui::GetCursorScreenPos();
+            float bw_nav = nav_w - 28.0f;
+            float bh_nav = 54.0f;
+            ImVec2 np1(np0.x + bw_nav, np0.y + bh_nav);
+            ImGui::PushID(n.tab);
+            if (ImGui::InvisibleButton("##navbtn", ImVec2(bw_nav, bh_nav))) {
+                g_active_tab = n.tab;
+                refresh_environment_status();
+            }
+            bool hov = ImGui::IsItemHovered();
+            if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+            if (active) {
+                draw_spidey_studio_panel(rdl, g_assets, np0, np1,
+                    IM_COL32(138, 22, 34, 225), IM_COL32(82, 12, 22, 238),
+                    IM_COL32(255, 200, 125, 245), 0.90f, 0);
+                // Crisp glowing crimson left indicator bar
+                rdl->AddRectFilled(ImVec2(np0.x + 2.0f, np0.y + 8.0f), ImVec2(np0.x + 6.0f, np1.y - 8.0f), IM_COL32(255, 215, 95, 255), 2.0f);
+            } else {
+                ImU32 bg = hov ? IM_COL32(24, 36, 64, 195) : IM_COL32(12, 17, 34, 105);
+                ImU32 bd = hov ? IM_COL32(135, 175, 240, 150) : IM_COL32(95, 120, 175, 45);
+                rdl->AddRectFilled(np0, np1, bg, 6.0f);
+                rdl->AddRect(np0, np1, bd, 6.0f, 0, 1.0f);
+            }
+
+            if (n.icon && n.icon->valid()) {
+                rdl->AddImage(n.icon->id(), ImVec2(np0.x + 12.0f, np0.y + 10.0f), ImVec2(np0.x + 44.0f, np0.y + 44.0f));
+            }
+            rdl->AddText(g_font_body, 12.5f, ImVec2(np0.x + 54.0f, np0.y + 12.0f),
+                active ? IM_COL32(255, 238, 120, 255) : IM_COL32(242, 246, 255, 245), n.label);
+            rdl->AddText(mf_nav, 10.0f, ImVec2(np0.x + 54.0f, np0.y + 31.0f),
+                active ? IM_COL32(255, 200, 190, 230) : IM_COL32(140, 170, 215, 200), n.sub);
+            ImGui::PopID();
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        }
+
+        // Sleek Sidebar Footer (Animated In-Game Loading Gear + Gamepad + WASAPI Status)
+        float fy = io.DisplaySize.y - dock_h - 86.0f;
+        ImVec2 fp0(12.0f, fy);
+        ImVec2 fp1(nav_w - 12.0f, io.DisplaySize.y - dock_h - 12.0f);
+        rdl->AddRectFilled(fp0, fp1, IM_COL32(9, 13, 26, 195), 6.0f);
+        rdl->AddRect(fp0, fp1, IM_COL32(120, 150, 215, 70), 6.0f, 0, 1.0f);
+        const SpideySprite& spin = g_assets.loading[static_cast<int>(elapsed * 4.5f) % 3];
+        if (spin.valid()) {
+            rdl->AddImage(spin.id(), ImVec2(fp0.x + 10.0f, fp0.y + 19.0f), ImVec2(fp0.x + 44.0f, fp0.y + 53.0f));
+        }
+        rdl->AddText(g_font_body, 11.5f, ImVec2(fp0.x + 52.0f, fp0.y + 13.0f),
+            pad_st.connected ? IM_COL32(90, 240, 130, 255) : IM_COL32(185, 205, 235, 235),
+            pad_st.connected ? "GAMEPAD ONLINE" : "KEYBOARD MODE");
+        rdl->AddText(mf_nav, 10.0f, ImVec2(fp0.x + 52.0f, fp0.y + 31.0f), IM_COL32(130, 180, 235, 215), "RT64 + FSR 4.1.2");
+        rdl->AddText(mf_nav, 10.0f, ImVec2(fp0.x + 52.0f, fp0.y + 47.0f), IM_COL32(120, 220, 170, 210), "WASAPI DSP 48KHZ");
+
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        // MAIN CONTENT CANVAS
+        ImGui::SetNextWindowPos(ImVec2(nav_w, 0));
+        ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x - nav_w, io.DisplaySize.y - dock_h));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+        ImGui::Begin("ContentCanvas", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+
+        switch (g_active_tab) {
+            case TAB_HOME:       draw_page_home(elapsed, pad_st); break;
+            case TAB_GRAPHICS:   draw_page_graphics(); break;
+            case TAB_CONTROLLER: draw_page_controller(pad_st); break;
+            case TAB_BUILD:      draw_page_build(); break;
+            case TAB_HOTKEYS:    draw_page_hotkeys(); break;
+        }
+        ImGui::End();
+        ImGui::PopStyleColor();
+
+        // PERSISTENT BOTTOM LAUNCH DOCK (Zero-Collision Right-Anchored Controls + Studio Polish!)
+        ImGui::SetNextWindowPos(ImVec2(0, io.DisplaySize.y - dock_h));
+        ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, dock_h));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::Begin("LaunchDock", nullptr,
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+
+        ImDrawList* ddl = ImGui::GetWindowDrawList();
+        const float dy0 = io.DisplaySize.y - dock_h;
+        const float dy1 = io.DisplaySize.y;
+        // Sleek obsidian dock bar with top crimson-to-indigo accent line
+        ddl->AddRectFilledMultiColor(ImVec2(0.0f, dy0), ImVec2(io.DisplaySize.x, dy1),
+            IM_COL32(7, 10, 22, 238), IM_COL32(9, 13, 28, 238),
+            IM_COL32(5, 7, 16, 248),  IM_COL32(6, 9, 19, 248));
+        ddl->AddRectFilledMultiColor(ImVec2(0.0f, dy0), ImVec2(io.DisplaySize.x, dy0 + 2.0f),
+            IM_COL32(115, 145, 220, 120), IM_COL32(235, 44, 56, 215),
+            IM_COL32(235, 44, 56, 215),   IM_COL32(115, 145, 220, 120));
+
+        // Exact right-aligned geometry so NOTHING EVER COLLIDES at any window width!
+        const float play_w    = 256.0f;
+        const float play_h    = 52.0f;
+        const float play_x    = io.DisplaySize.x - play_w - 18.0f;
+        const float fs_btn_w  = 172.0f;
+        const float fs_btn_x  = play_x - fs_btn_w - 12.0f;
+        const float log_btn_w = 104.0f;
+        const float log_btn_x = fs_btn_x - log_btn_w - 10.0f;
+
+        // Left: Authentic Spider-Man Compass + Strictly Clipped Active Pipeline Summary
+        draw_spidey_compass(ddl, g_assets, ImVec2(18.0f, dy0 + 19.0f), 82.0f, 44.0f);
+
+        int dw = 0, dh = 0, dvram = 0;
+        describe_resolution(g_gs.res_scale, g_gs.aspect_mode, dw, dh, dvram);
+        std::string scale_short = (g_gs.res_scale <= 0)
+            ? "AUTO"
+            : (std::to_string(g_gs.res_scale) + "X " + std::to_string(dw) + "X" + std::to_string(dh));
+        const char* up_short[] = { "FSR 1.0", "LANCZOS-2", "LINEAR+CAS", "CRISP", "FSR 4.1.2 ML" };
+        const char* fg_short[] = { "30 FPS", "60 FPS", "120 FPS", "180 FPS", "240 FPS", "AUTO HZ" };
+
+        char active_line[160];
+        snprintf(active_line, sizeof(active_line), "PIPELINE:  %s  |  %s  |  %s%s",
+            scale_short.c_str(),
+            up_short[std::clamp(g_gs.screen_upscaler, 0, 4)],
+            fg_short[std::clamp(g_gs.frame_gen_mode, 0, 5)],
+            g_gs.ray_tracing ? "  |  RTGI" : "");
+
+        ddl->PushClipRect(ImVec2(110.0f, dy0 + 8.0f), ImVec2(log_btn_x - 16.0f, dy1 - 8.0f), true);
+        ddl->AddText(g_font_body, 12.5f, ImVec2(112.0f, dy0 + 21.0f), IM_COL32(255, 236, 128, 255), active_line);
+        if (g_toast_timer > 0.0f) {
+            int ta = static_cast<int>(std::clamp(g_toast_timer, 0.0f, 1.0f) * 255.0f);
+            std::string tmsg = ">> " + g_toast_msg;
+            ddl->AddText(mf_nav, 11.0f, ImVec2(112.0f, dy0 + 44.0f), IM_COL32(95, 248, 145, ta), tmsg.c_str());
+        } else {
+            ddl->AddText(mf_nav, 10.5f, ImVec2(112.0f, dy0 + 44.0f), IM_COL32(148, 170, 205, 210),
+                "SYNCED WITH IN-GAME [F2] MENU  (SPIDEY_SETTINGS.JSON)");
+        }
+        ddl->PopClipRect();
+
+        // Utility Button 1: BUG LOG
+        ImGui::SetCursorPos(ImVec2(log_btn_x, 22.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.14f, 0.24f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.25f, 0.42f, 1.00f));
+        if (ImGui::Button("BUG LOG", ImVec2(log_btn_w, 38.0f))) {
+            ShellExecuteA(nullptr, "open", spidey_buglog_get_path(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Open %s\nAttach this file when reporting bugs or crashes!", spidey_buglog_get_path());
+        }
+
+        // Utility Button 2: Clean FULLSCREEN Toggle Pill
+        ImGui::SetCursorPos(ImVec2(fs_btn_x, 22.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, g_gs.fullscreen ? ImVec4(0.13f, 0.42f, 0.24f, 0.96f) : ImVec4(0.10f, 0.14f, 0.24f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g_gs.fullscreen ? ImVec4(0.17f, 0.54f, 0.30f, 1.0f) : ImVec4(0.18f, 0.25f, 0.42f, 1.0f));
+        if (ImGui::Button(g_gs.fullscreen ? "FULLSCREEN: ON" : "WINDOWED MODE", ImVec2(fs_btn_w, 38.0f))) {
+            g_gs.fullscreen = !g_gs.fullscreen;
+            save_game_settings(g_gs.fullscreen ? "Fullscreen Mode ON" : "Windowed Mode ON");
+        }
+        ImGui::PopStyleColor(2);
+
+        // Hero Primary CTA: PLAY SPIDER-MAN
+        ImGui::SetCursorPos(ImVec2(play_x, 15.0f));
+        float pulse = 0.5f + 0.5f * std::sin(elapsed * 2.8f);
+        bool running_now = is_game_running();
+        ImGui::BeginDisabled(g_busy.load());
+        ImVec2 pb0 = ImGui::GetCursorScreenPos();
+        ImVec2 pb1(pb0.x + play_w, pb0.y + play_h);
+        if (ImGui::InvisibleButton("##PlaySpideyHD", ImVec2(play_w, play_h))) {
+            launch_game_now();
+        }
+        bool phov = ImGui::IsItemHovered();
+        if (phov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+        ImU32 ptop = running_now
+            ? IM_COL32(28, 152, 82, 245)
+            : IM_COL32(static_cast<int>(210 + 28 * pulse + (phov ? 17 : 0)), 26, 38, 250);
+        ImU32 pbot = running_now
+            ? IM_COL32(16, 98, 52, 250)
+            : IM_COL32(static_cast<int>(148 + 20 * pulse + (phov ? 18 : 0)), 14, 24, 255);
+        draw_spidey_studio_panel(ddl, g_assets, pb0, pb1, ptop, pbot,
+            phov ? IM_COL32(255, 232, 130, 255) : IM_COL32(255, 200, 110, 240), 1.05f, 0);
+
+        if (g_assets.webcart_flame.valid()) {
+            ddl->AddImage(g_assets.webcart_flame.id(), ImVec2(pb0.x + 14.0f, pb0.y + 11.0f), ImVec2(pb0.x + 48.0f, pb0.y + 41.0f));
+        }
+        const char* play_txt = running_now ? "GAME RUNNING" : "PLAY SPIDER-MAN";
+        ImFont* pf = g_font_h2 ? g_font_h2 : g_font_body;
+        ImVec2 pts = pf->CalcTextSizeA(18.5f, FLT_MAX, 0.0f, play_txt);
+        draw_text_shadow(ddl, pf, 18.5f,
+            ImVec2(pb0.x + 54.0f + (play_w - 64.0f - pts.x) * 0.5f, pb0.y + (play_h - pts.y) * 0.5f),
+            IM_COL32(255, 250, 228, 255), play_txt, 1.5f);
+        ImGui::EndDisabled();
+
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        ImGui::Render();
+        SDL_SetRenderDrawColor(ren, 8, 11, 20, 255);
+        SDL_RenderClear(ren);
+        if (g_bg_tex && g_bg_w > 0 && g_bg_h > 0) {
+            int rw_win = 0, rh_win = 0;
+            SDL_GetRendererOutputSize(ren, &rw_win, &rh_win);
+            float win_aspect = static_cast<float>(rw_win) / std::max(1.0f, static_cast<float>(rh_win));
+            float img_aspect = static_cast<float>(g_bg_w) / std::max(1.0f, static_cast<float>(g_bg_h));
+            SDL_Rect src_rc{ 0, 0, g_bg_w, g_bg_h };
+            if (img_aspect > win_aspect) {
+                int crop_w = static_cast<int>(g_bg_h * win_aspect);
+                src_rc.x = (g_bg_w - crop_w) / 2;
+                src_rc.w = crop_w;
+            } else {
+                int crop_h = static_cast<int>(g_bg_w / win_aspect);
+                src_rc.y = (g_bg_h - crop_h) / 2;
+                src_rc.h = crop_h;
+            }
+            SDL_RenderCopy(ren, g_bg_tex, &src_rc, nullptr);
+        }
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), ren);
+        SDL_RenderPresent(ren);
+    }
+
+    g_assets.destroy_all();
+    if (g_bg_tex) { SDL_DestroyTexture(g_bg_tex); g_bg_tex = nullptr; }
+
+    if (g_game_proc) CloseHandle(g_game_proc);
+    spidey_input_shutdown();
+    ImGui_ImplSDLRenderer2_Shutdown();
+    ImGui_ImplSDL2_Shutdown();
+    ImGui::DestroyContext();
+    NFD_Quit();
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    spidey_buglog_shutdown("Launcher closed cleanly by user");
+    return 0;
+}

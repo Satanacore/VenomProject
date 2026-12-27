@@ -19,6 +19,100 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
+## Download & Install (v0.1.0)
+
+Prebuilt Windows installers are published on the **Releases** page of this repository.
+
+* The installer includes `SpideyLauncher.exe`, `SpideyHDRecomp.exe`, the required runtime DLLs, UI assets and default config folders.
+* **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
+* Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **Build Studio → Select ROM...** tab. The launcher copies/normalizes it next to the game executable and launches the game with **PLAY SPIDER-MAN**.
+
+Requirements: Windows 10/11 x64, a Vulkan- or Direct3D 12-capable GPU, and the .NET Framework 4.8 / VC++ runtime that ships with Windows.
+
+## Source Layout
+
+| Path | Description |
+| --- | --- |
+| `src/` | C++ source for the launcher (`launcher.cpp`), game harness (`main.cpp`) and Spidey hooks/UI/input/audio (`spidey_*.cpp/.h`) |
+| `CMakeLists.txt` | Builds `SpideyHDRecomp` and `SpideyLauncher`; resolves dependencies from `VENOM_DEPS_DIR` (defaults to the folder containing this repo) |
+| `assets/launcher_bg.jpg` | Launcher background artwork |
+| `auto_map_symbols.py` | Helper that maps known N64 libultra/boot symbols before running N64Recomp |
+| `recomp/spidey_launcher.toml` | Reference N64Recomp configuration (adjust paths to your checkout before using) |
+| `patches/` | Patches against the upstream `rt64`, `N64ModernRuntime` and `N64Recomp` checkouts required to build this project |
+
+### What is intentionally NOT in this repository
+
+* **ROMs** (`Spider-Man (USA).z64`, `Spider-Man_Uncompressed.z64`, `config/spidey_usa.z64`)
+* **Recompiled game code** (`N64Recomp-src/RecompiledFuncs/`) — generated from the ROM with N64Recomp
+* **Extracted game UI art/fonts** (`assets/game_ui/`)
+* **ROM-derived decompressed boot image** (`decompressed_rdram.bin`)
+* Build outputs, logs, crash dumps, screenshots and local backup files
+
+Excluding `RecompiledFuncs` does **not** affect players: the prebuilt `SpideyHDRecomp.exe` in the release installer already contains the compiled game code. It only means that anyone rebuilding from source must regenerate `RecompiledFuncs` from their own ROM using N64Recomp.
+
+## Building from Source
+
+Prerequisites: CMake 3.20+, Visual Studio 2022 (Desktop C++ x64 toolset), Git, Python 3, and a Vulkan/D3D12-capable GPU.
+
+### 1. Directory layout
+
+The build expects three dependency checkouts next to this repository (the same layout as `C:\VenomProject`):
+
+```
+C:\VenomProject\
+├── VenomProject\          <- this repository
+├── rt64\
+├── N64ModernRuntime\
+└── N64Recomp-src\
+```
+
+### 2. Fetch and patch the dependencies
+
+```powershell
+$repo = "C:\VenomProject\VenomProject"
+
+# rt64 (with submodules)
+git clone https://github.com/rt64/rt64 C:\VenomProject\rt64
+git -C C:\VenomProject\rt64 checkout d9817c68ffd7328cd0af383af124971489366e18
+git -C C:\VenomProject\rt64 submodule update --init --recursive
+git -C C:\VenomProject\rt64 apply "$repo\patches\rt64.patch"
+git -C C:\VenomProject\rt64\src\contrib\plume apply "$repo\patches\rt64_plume_submodule.patch"
+
+# N64ModernRuntime (with submodules, including its pinned N64Recomp)
+git clone https://github.com/N64Recomp/N64ModernRuntime C:\VenomProject\N64ModernRuntime
+git -C C:\VenomProject\N64ModernRuntime checkout e4342ae030a9d94aa97a81aafd3368ed7daa74df
+git -C C:\VenomProject\N64ModernRuntime submodule update --init --recursive
+git -C C:\VenomProject\N64ModernRuntime apply "$repo\patches\N64ModernRuntime.patch"
+git -C C:\VenomProject\N64ModernRuntime\N64Recomp apply "$repo\patches\N64ModernRuntime_N64Recomp_recomp_h.patch"
+
+# N64Recomp-src (hosts the generated RecompiledFuncs folder)
+git clone https://github.com/N64Recomp/N64Recomp C:\VenomProject\N64Recomp-src
+git -C C:\VenomProject\N64Recomp-src checkout 598ce2080004a5672d604dceadbda436045307b7
+git -C C:\VenomProject\N64Recomp-src submodule update --init --recursive
+```
+
+`patches/rt64.patch` adds the FSR 4.1.2 / AI-upscale sources and headers; the signed `amd_fidelityfx_*.dll` binaries live in `rt64/src/contrib/fidelityfx_sdk_v24/signedbin/` (not tracked by the patch). Copy them there from a release build or the AMD FidelityFX SDK 2.4 so the CMake post-build step can copy them next to `SpideyHDRecomp.exe`.
+
+### 3. Generate the recompiled functions
+
+`RecompiledFuncs` is generated from your own ROM. Use `recomp/spidey_launcher.toml` as a starting point, point its paths at your checkout, run `auto_map_symbols.py` on your symbol file if needed, and run N64Recomp to produce `C:\VenomProject\N64Recomp-src\RecompiledFuncs\`.
+
+> Note: the launcher's "Build Studio" tab can drive N64Recomp and CMake, but full recompilation of the project was set up with the patched N64Recomp/N64ModernRuntime checkouts above.
+
+### 4. Configure and build
+
+```powershell
+cd C:\VenomProject\VenomProject
+cmake -S . -B build -DVENOM_DEPS_DIR="C:/VenomProject"
+cmake --build build --config Release --target SpideyHDRecomp SpideyLauncher -- /m
+```
+
+Outputs are in `build\Release\SpideyHDRecomp.exe` and `build\Release\SpideyLauncher.exe`. Both executables resolve their assets, settings, ROM and logs relative to their own location (or two levels up when run from `build\Release`), so the same binaries work in the build tree and in a portable/installed folder.
+
+### 5. Runtime note
+
+`SpideyHDRecomp.exe` expects `decompressed_rdram.bin` (the decompressed boot image derived from the ROM) next to the executable at runtime. It is included in the prebuilt release installer but is not part of this repository. Put your ROM at the repository root as `Spider-Man (USA).z64` (or run the launcher and select it) before launching.
+
 ## Disclaimer
 
 This project is an independent, fan-made static recompilation and requires a legally obtained copy of the original *Spider-Man* (2000) N64 ROM. No copyrighted game assets or ROM files are distributed in this repository.
