@@ -1859,11 +1859,11 @@ static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, b
                              upd.state == SpideyUpdateState::Verifying ||
                              upd.state == SpideyUpdateState::ReadyToInstall ||
                              upd.state == SpideyUpdateState::Installing);
-    const bool show_err   = (upd.state == SpideyUpdateState::Error && g_update_manual_check && !g_update_banner_dismissed);
-    if (!show_avail && !show_prog && !show_err) return;
+    const bool show_err   = (upd.state == SpideyUpdateState::Error);
+    const bool show_avail_collapsed = (upd.state == SpideyUpdateState::UpdateAvailable && g_update_banner_dismissed);
 
     float avail_w = ImGui::GetContentRegionAvail().x;
-    float bar_h   = show_prog ? 76.0f : 68.0f;
+    float bar_h   = show_prog ? 76.0f : (show_avail ? 68.0f : 44.0f);
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
@@ -1872,20 +1872,29 @@ static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, b
         ImVec2 b0 = ImGui::GetWindowPos();
         ImVec2 b1(b0.x + avail_w, b0.y + bar_h);
         float pulse = 0.5f + 0.5f * std::sin(elapsed * 3.2f);
-        ImU32 top_c = show_err
-            ? IM_COL32(62, 16, 22, 232)
-            : IM_COL32(28, 22, 54, 236);
-        ImU32 bot_c = show_err
-            ? IM_COL32(36, 10, 14, 240)
-            : IM_COL32(14, 18, 38, 242);
-        ImU32 bd_c = show_err
-            ? IM_COL32(245, 95, 95, 235)
-            : IM_COL32(255, static_cast<int>(198 + 38 * pulse), 75, 240);
-        ImU32 accent = show_err ? IM_COL32(235, 52, 62, 255) : IM_COL32(255, 206, 66, 255);
+        ImU32 top_c = IM_COL32(10, 17, 32, 226);
+        ImU32 bot_c = IM_COL32(6, 11, 22, 236);
+        ImU32 bd_c  = IM_COL32(82, 198, 128, 170);
+        ImU32 accent = IM_COL32(52, 204, 118, 220);
+
+        if (show_avail || show_prog || show_avail_collapsed) {
+            top_c = IM_COL32(28, 22, 54, 236);
+            bot_c = IM_COL32(14, 18, 38, 242);
+            bd_c  = IM_COL32(255, static_cast<int>(198 + 38 * pulse), 75, 240);
+            accent = IM_COL32(255, 206, 66, 255);
+        } else if (show_err) {
+            top_c = IM_COL32(48, 16, 22, 228);
+            bot_c = IM_COL32(28, 10, 15, 238);
+            bd_c  = IM_COL32(235, 95, 95, 215);
+            accent = IM_COL32(235, 62, 72, 240);
+        } else if (upd.state == SpideyUpdateState::Checking) {
+            bd_c  = IM_COL32(110, 168, 245, 190);
+            accent = IM_COL32(95, 165, 255, 225);
+        }
         draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, b0, b1, top_c, bot_c, bd_c, 1.0f, accent);
     }
 
-    ImGui::SetCursorPos(ImVec2(16.0f, 10.0f));
+    ImGui::SetCursorPos(ImVec2(16.0f, (show_avail || show_prog) ? 10.0f : 11.0f));
     if (show_avail) {
         char head[160];
         double mb = static_cast<double>(upd.total_bytes) / (1024.0 * 1024.0);
@@ -1938,6 +1947,20 @@ static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, b
         ImGui::SetCursorPos(ImVec2(16.0f, 40.0f));
         ImGui::TextColored(ImVec4(0.76f, 0.86f, 0.98f, 0.92f),
             "SHA-256 verified from GitHub Releases - ROM, saves & settings stay safe.");
+    } else if (show_avail_collapsed) {
+        draw_badge("NEW", ImVec4(0.84f, 0.14f, 0.20f, 1.0f), ImVec4(1.0f, 0.96f, 0.78f, 1.0f));
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.42f, 1.0f),
+            "Update available: v%s  (Current: v%s)", upd.latest_version.c_str(), upd.current_version.c_str());
+
+        const float btn_w = 136.0f;
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, avail_w - 16.0f - btn_w), 9.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.54f, 0.26f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.68f, 0.34f, 1.0f));
+        if (ImGui::Button("SHOW UPDATE", ImVec2(btn_w, 26.0f))) {
+            g_update_banner_dismissed = false;
+        }
+        ImGui::PopStyleColor(2);
     } else if (show_prog) {
         ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.44f, 1.0f), "%s", upd.status_text.c_str());
         if (upd.state == SpideyUpdateState::ReadyToInstall && g_test_update_dryrun) {
@@ -1964,26 +1987,52 @@ static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, b
             }
         }
     } else if (show_err) {
-        draw_badge("UPDATE ERROR", ImVec4(0.72f, 0.14f, 0.18f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        draw_badge(g_update_manual_check ? "UPDATE ERROR" : "OFFLINE",
+            ImVec4(0.72f, 0.14f, 0.18f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
         ImGui::SameLine(0.0f, 10.0f);
-        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.72f, 1.0f), "%s",
-            upd.error_text.empty() ? upd.status_text.c_str() : upd.error_text.c_str());
+        if (g_update_manual_check) {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.72f, 1.0f), "%s",
+                upd.error_text.empty() ? upd.status_text.c_str() : upd.error_text.c_str());
+        } else {
+            ImGui::TextColored(ImVec4(0.92f, 0.78f, 0.78f, 0.96f),
+                "v%s  -  Unable to check GitHub for updates (offline)", upd.current_version.c_str());
+        }
 
-        float rx = avail_w - 16.0f - 82.0f - 8.0f - 116.0f - 8.0f - 84.0f;
-        ImGui::SetCursorPos(ImVec2(std::max(16.0f, rx), 14.0f));
-        if (ImGui::Button("RETRY", ImVec2(84.0f, 32.0f))) {
+        const float gh_w = 120.0f;
+        const float re_w = 84.0f;
+        float rx = avail_w - 16.0f - gh_w - 8.0f - re_w;
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, rx), 9.0f));
+        if (ImGui::Button("RETRY", ImVec2(re_w, 26.0f))) {
+            g_update_manual_check = true;
             spidey_updater_check_async();
         }
         ImGui::SameLine(0.0f, 8.0f);
-        if (ImGui::Button("OPEN GITHUB", ImVec2(116.0f, 32.0f))) {
+        if (ImGui::Button("OPEN GITHUB", ImVec2(gh_w, 26.0f))) {
             open_external_url(upd.release_url.empty()
                 ? (std::string("https://github.com/") + VENOM_GITHUB_REPO + "/releases/latest")
                 : upd.release_url);
         }
-        ImGui::SameLine(0.0f, 8.0f);
-        if (ImGui::Button("DISMISS", ImVec2(82.0f, 32.0f))) {
-            g_update_banner_dismissed = true;
+    } else if (upd.state == SpideyUpdateState::Checking) {
+        draw_badge("CHECKING", ImVec4(0.14f, 0.34f, 0.68f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(ImVec4(0.76f, 0.88f, 1.0f, 1.0f),
+            "v%s  -  Checking GitHub Releases for updates...", upd.current_version.c_str());
+    } else {
+        draw_badge("CURRENT", ImVec4(0.10f, 0.50f, 0.28f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(ImVec4(0.78f, 0.96f, 0.84f, 1.0f),
+            "Your launcher and game version are current  (v%s)", upd.current_version.c_str());
+
+        const float chk_w = 196.0f;
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, avail_w - 16.0f - chk_w), 9.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.19f, 0.34f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.19f, 0.28f, 0.48f, 1.0f));
+        if (ImGui::Button("CHECK FOR UPDATES", ImVec2(chk_w, 26.0f))) {
+            g_update_manual_check = true;
+            g_update_banner_dismissed = false;
+            spidey_updater_check_async();
         }
+        ImGui::PopStyleColor(2);
     }
 
     ImGui::EndChild();
