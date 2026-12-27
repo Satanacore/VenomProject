@@ -125,8 +125,9 @@ enum NavTab : int {
     TAB_HOME = 0,
     TAB_GRAPHICS = 1,
     TAB_CONTROLLER = 2,
-    TAB_BUILD = 3,
-    TAB_HOTKEYS = 4
+    TAB_ROM = 3,
+    TAB_BUILD = 4,
+    TAB_HOTKEYS = 5
 };
 
 static GameSettings g_gs;
@@ -455,7 +456,7 @@ static bool save_game_settings(const char* toast = nullptr) {
 
 static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std::string& out_title);
 
-static void launch_game_now() {
+static void launch_game_now(bool force_copy_rom = false) {
     save_game_settings();
     if (!safe_exists(kGameExe)) {
         if (kDevBuild) {
@@ -467,17 +468,15 @@ static void launch_game_now() {
         return;
     }
     // The game reads Spider-Man (USA).z64 from the root folder. If it is not
-    // there yet but the user selected a ROM, install it now.
-    if (!safe_exists(kGameRomDst)) {
+    // there yet (or the user clicked Copy ROM & Play with a new ROM), install it now.
+    if (force_copy_rom || !safe_exists(kGameRomDst)) {
         std::string title;
         if (safe_exists(g_bcfg.rom_path) && normalize_and_copy_rom(fs::path(g_bcfg.rom_path), fs::path(kGameRomDst), title)) {
             add_log("[OK] Installed ROM: \"" + title + "\" -> " + kGameRomDst);
             refresh_environment_status();
-        } else {
-            show_toast(kDevBuild
-                ? "ROM missing - select your Spider-Man (USA) .z64 ROM in Build Studio!"
-                : "ROM missing - select your Spider-Man (USA) ROM in ROM Setup!", 4.5f);
-            g_active_tab = TAB_BUILD;
+        } else if (!safe_exists(kGameRomDst)) {
+            show_toast("ROM missing - select your Spider-Man (USA) ROM in ROM Setup!", 4.5f);
+            g_active_tab = TAB_ROM;
             return;
         }
     }
@@ -1135,7 +1134,7 @@ static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
     ImGui::TextColored(g_exe_exists ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(1.0f, 0.72f, 0.32f, 1.0f),
         "BINARY: %s", bin_status);
     ImGui::SetCursorPos(ImVec2(14.0f, sys_h - 36.0f));
-    if (ImGui::Button(kDevBuild ? "OPEN BUILD STUDIO" : "OPEN ROM SETUP", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_BUILD;
+    if (ImGui::Button("OPEN ROM SETUP", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_ROM;
     end_spidey_card();
 
     ImGui::SameLine(0.0f, gap);
@@ -1599,82 +1598,84 @@ static void draw_page_controller(const SpideyControllerStatus& st) {
     }
 }
 
+static void draw_page_rom_setup() {
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    bool launch_now = false;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardRomSetup", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 268.0f),
+            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(55, 210, 115, 220));
+    }
+    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "SPIDER-MAN ROM SETUP");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 20.0f);
+    ImGui::TextWrapped(
+        "This release includes the prebuilt game executable. Select your legally obtained Spider-Man (USA) "
+        "N64 ROM (.z64, .v64 or .n64). The launcher will copy and normalize it into this folder automatically; "
+        "no compiler, CMake, Python or other build tools are required.");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+
+    char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
+    ImGui::TextDisabled("Spider-Man (USA) N64 ROM (.z64 / .v64 / .n64)");
+    ImGui::SetNextItemWidth(avail_w - 195.0f);
+    if (ImGui::InputText("##rom_setup", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
+    ImGui::SameLine();
+    if (ImGui::Button("Select ROM...", ImVec2(155.0f, 0.0f))) {
+        nfdu8char_t* outPath = nullptr;
+        nfdu8filteritem_t filters[1] = { { "N64 ROMs", "z64,v64,n64" } };
+        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
+            g_bcfg.rom_path = outPath;
+            NFD_FreePathU8(outPath);
+            save_build_cfg();
+            refresh_environment_status();
+            add_log("[OK] Selected ROM: " + g_bcfg.rom_path);
+            show_toast("ROM path updated");
+        }
+    }
+    ImGui::Spacing();
+    if (g_rom_valid) {
+        ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "ROM READY: %.28s  (%s)", g_rom_title.c_str(), g_rom_format.c_str());
+    } else if (!g_bcfg.rom_path.empty() && safe_exists(g_bcfg.rom_path)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Selected file is not a valid N64 ROM.");
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "No ROM selected yet.");
+    }
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.54f, 0.28f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.36f, 1.0f));
+    if (ImGui::Button("COPY ROM & PLAY SPIDER-MAN", ImVec2(340.0f, 38.0f))) launch_now = true;
+    ImGui::PopStyleColor(2);
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f), "HOW TO PLAY");
+    ImGui::PushTextWrapPos(avail_w - 12.0f);
+    ImGui::TextWrapped(
+        "1. Select your Spider-Man (USA) ROM above (or place it in this folder as \"Spider-Man (USA).z64\").\n"
+        "2. Press COPY ROM & PLAY SPIDER-MAN, or return to HOME & PLAY and press PLAY SPIDER-MAN.\n"
+        "3. Settings, controller bindings and graphics options can be changed in the launcher or in-game with F2.");
+    ImGui::PopTextWrapPos();
+
+    if (launch_now) launch_game_now(true);
+}
+
 static void draw_page_build() {
     float avail_w = ImGui::GetContentRegionAvail().x;
-
     if (!kDevBuild) {
-        // Installed/portable release: ROM Setup only. The prebuilt game
-        // executable is already shipped, so no compiler/build tools are exposed.
-        bool launch_now = false;
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-        ImGui::BeginChild("CardRomSetup", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
-        {
-            ImVec2 c0 = ImGui::GetWindowPos();
-            draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 268.0f),
-                IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
-                IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(55, 210, 115, 220));
-        }
-        ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
-        ImGui::BeginGroup();
-        if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
-        if (g_font_h2) ImGui::PushFont(g_font_h2);
-        ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "SPIDER-MAN ROM SETUP");
-        if (g_font_h2) ImGui::PopFont();
-        ImGui::Separator();
-        ImGui::Spacing();
-        ImGui::PushTextWrapPos(avail_w - 20.0f);
-        ImGui::TextWrapped(
-            "This release includes the prebuilt game executable. Select your legally obtained Spider-Man (USA) "
-            "N64 ROM (.z64, .v64 or .n64). The launcher will copy and normalize it into this folder automatically; "
-            "no compiler, CMake, Python or other build tools are required.");
-        ImGui::PopTextWrapPos();
-        ImGui::Spacing();
-
-        char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
-        ImGui::TextDisabled("Spider-Man (USA) N64 ROM (.z64 / .v64 / .n64)");
-        ImGui::SetNextItemWidth(avail_w - 195.0f);
-        if (ImGui::InputText("##rom", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
-        ImGui::SameLine();
-        if (ImGui::Button("Select ROM...", ImVec2(155.0f, 0.0f))) {
-            nfdu8char_t* outPath = nullptr;
-            nfdu8filteritem_t filters[1] = { { "N64 ROMs", "z64,v64,n64" } };
-            if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
-                g_bcfg.rom_path = outPath;
-                NFD_FreePathU8(outPath);
-                save_build_cfg();
-                refresh_environment_status();
-                add_log("[OK] Selected ROM: " + g_bcfg.rom_path);
-                show_toast("ROM path updated");
-            }
-        }
-        ImGui::Spacing();
-        if (g_rom_valid) {
-            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "ROM READY: %.28s  (%s)", g_rom_title.c_str(), g_rom_format.c_str());
-        } else if (!g_bcfg.rom_path.empty() && safe_exists(g_bcfg.rom_path)) {
-            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Selected file is not a valid N64 ROM.");
-        } else {
-            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "No ROM selected yet.");
-        }
-        ImGui::Spacing();
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.54f, 0.28f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.36f, 1.0f));
-        if (ImGui::Button("COPY ROM & PLAY SPIDER-MAN", ImVec2(340.0f, 38.0f))) launch_now = true;
-        ImGui::PopStyleColor(2);
-        ImGui::EndGroup();
-        ImGui::EndChild();
-        ImGui::PopStyleColor(2);
-
-        ImGui::Spacing();
-        ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f), "HOW TO PLAY");
-        ImGui::PushTextWrapPos(avail_w - 12.0f);
-        ImGui::TextWrapped(
-            "1. Select your Spider-Man (USA) ROM above (or place it in this folder as \"Spider-Man (USA).z64\").\n"
-            "2. Press COPY ROM & PLAY SPIDER-MAN, or return to HOME & PLAY and press PLAY SPIDER-MAN.\n"
-            "3. Settings, controller bindings and graphics options can be changed in the launcher or in-game with F2.");
-        ImGui::PopTextWrapPos();
-
-        if (launch_now) launch_game_now();
+        draw_page_rom_setup();
         return;
     }
 
@@ -1961,7 +1962,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
 
     if (lpCmdLine) {
         const char* p = std::strstr(lpCmdLine, "--page=");
-        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
+        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 5);
     }
 
     SDL_SetMainReady();
@@ -2095,13 +2096,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         ImGui::SetCursorPos(ImVec2(14.0f, 122.0f));
 
         struct NavItem { int tab; const char* label; const char* sub; const SpideySprite* icon; };
-        const NavItem navs[] = {
+        std::vector<NavItem> navs = {
             { TAB_HOME,       "HOME & PLAY",       "PROFILES & STATUS",  &g_assets.spideyhbar },
             { TAB_GRAPHICS,   "FSR 4.1.2 + 16X",   "UPSCALER & RTGI",    &g_assets.icon_2099 },
             { TAB_CONTROLLER, "CONTROLS",          "LIVE TEST & REMAP",  &g_assets.abutton },
-            { TAB_BUILD,      kDevBuild ? "BUILD STUDIO" : "ROM SETUP", kDevBuild ? "ROM & CMAKE" : "SELECT YOUR ROM", &g_assets.icon_armor },
-            { TAB_HOTKEYS,    "HOTKEYS & BG",      "PATHS & VENOM BG",   &g_assets.webcart }
+            { TAB_ROM,        "ROM SETUP",         "SELECT YOUR ROM",    &g_assets.icon_armor },
         };
+        if (kDevBuild) {
+            navs.push_back({ TAB_BUILD, "BUILD STUDIO", "ROM & CMAKE", &g_assets.icon_universe });
+        }
+        navs.push_back({ TAB_HOTKEYS, "HOTKEYS & BG", "PATHS & VENOM BG", &g_assets.webcart });
         for (const auto& n : navs) {
             bool active = (g_active_tab == n.tab);
             ImVec2 np0 = ImGui::GetCursorScreenPos();
@@ -2171,6 +2175,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             case TAB_HOME:       draw_page_home(elapsed, pad_st); break;
             case TAB_GRAPHICS:   draw_page_graphics(); break;
             case TAB_CONTROLLER: draw_page_controller(pad_st); break;
+            case TAB_ROM:        draw_page_rom_setup(); break;
             case TAB_BUILD:      draw_page_build(); break;
             case TAB_HOTKEYS:    draw_page_hotkeys(); break;
         }
