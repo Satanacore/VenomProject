@@ -335,9 +335,10 @@ void spidey_input_poll() {
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
-        if (ev.type == SDL_QUIT) {
+        if (ev.type == SDL_QUIT ||
+            (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE)) {
             if (g_on_quit) g_on_quit();
-            continue;
+            return;
         }
         if (ev.type == SDL_CONTROLLERDEVICEADDED) {
             std::lock_guard<std::mutex> lk(g_input_mtx);
@@ -354,6 +355,10 @@ void spidey_input_poll() {
         if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
             SDL_Keycode sym = ev.key.keysym.sym;
             Uint16 mod = ev.key.keysym.mod;
+            if (sym == SDLK_F4 && (mod & KMOD_ALT)) {
+                if (g_on_quit) g_on_quit();
+                return;
+            }
             if (sym == SDLK_ESCAPE && spidey_input_is_remapping()) {
                 spidey_input_cancel_remap();
                 continue;

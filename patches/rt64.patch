@@ -2631,7 +2631,7 @@ index 558f1ee..617ee61 100644
          void endFrame();
          void draw(RenderCommandList *commandList);
 diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
-index 162b00a..a6e1733 100644
+index 162b00a..c0dfa7e 100644
 --- a/src/hle/rt64_application.cpp
 +++ b/src/hle/rt64_application.cpp
 @@ -359,7 +359,9 @@ namespace RT64 {
@@ -2645,7 +2645,7 @@ index 162b00a..a6e1733 100644
                  swapChainDesc.enablePresentWait = true;
              }
          }
-@@ -590,46 +592,56 @@ namespace RT64 {
+@@ -590,46 +592,57 @@ namespace RT64 {
      bool Application::windowMessageFilter(unsigned int message, WPARAM wParam, LPARAM lParam) {
          if (userConfig.developerMode && (presentQueue != nullptr) && (state != nullptr) && !FileDialog::isOpen) {
              const std::lock_guard lock(presentQueue->inspectorMutex);
@@ -2706,7 +2706,8 @@ index 162b00a..a6e1733 100644
 +        if (customOverlayCallback && event->type == SDL_KEYDOWN) {
 +            SDL_Scancode sc = event->key.keysym.scancode;
 +            if (sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_F2 || sc == SDL_SCANCODE_F6 ||
-+                sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_HOME || sc == SDL_SCANCODE_ESCAPE) {
++                sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_HOME || sc == SDL_SCANCODE_ESCAPE ||
++                (sc == SDL_SCANCODE_F4 && (event->key.keysym.mod & KMOD_ALT))) {
 +                return false;
 +            }
 +        }
@@ -2724,7 +2725,7 @@ index 162b00a..a6e1733 100644
              switch (event->key.keysym.scancode) {
              case SDL_SCANCODE_F1:
                  processDeveloperShortcut(DeveloperShortcut::Inspector);
-@@ -656,21 +668,57 @@ namespace RT64 {
+@@ -656,21 +669,57 @@ namespace RT64 {
          return userConfig.developerMode;
      }
  

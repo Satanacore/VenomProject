@@ -255,13 +255,13 @@ public:
             // Detect screen/state transitions (e.g., Marvel Splash -> Press Start -> Main Menu -> Comics -> Level)
             // and clear all 3 rotating RT64 framebuffers once BEFORE startFbOperations so stale previous screens
             // never bleed behind Press Start while multi-panel CPU-decoded comics remain 100% intact!
+            uint32_t cur_id  = *(uint32_t*)(rdram + 0x0E3270);
+            uint32_t next_id = *(uint32_t*)(rdram + 0x0E3274);
+            uint32_t scr_ptr = *(uint32_t*)(rdram + 0x0E327C);
             {
                 static uint32_t s_last_cur_id = 0xFFFFFFFFu;
                 static uint32_t s_last_next_id = 0xFFFFFFFFu;
                 static uint32_t s_last_scr_ptr = 0xFFFFFFFFu;
-                uint32_t cur_id  = *(uint32_t*)(rdram + 0x0E3270);
-                uint32_t next_id = *(uint32_t*)(rdram + 0x0E3274);
-                uint32_t scr_ptr = *(uint32_t*)(rdram + 0x0E327C);
                 if (cur_id != s_last_cur_id || next_id != s_last_next_id || scr_ptr != s_last_scr_ptr) {
                     s_last_cur_id = cur_id;
                     s_last_next_id = next_id;
@@ -272,8 +272,50 @@ public:
                 }
             }
 
+            // On the startup Legal Copyright notice (NextID/CurID == 6 with ~764 font G_TEXRECT glyphs),
+            // Spider-Man's 3D crawling model starts rendering prematurely at the bottom-left edge before
+            // the legal text fades out into the Marvel/Activision/Neversoft splash screen.
+            // Temporarily terminate the display list right before the first 3D G_MTX (0xDA) ONLY while
+            // the 400+ legal text glyphs are active, then restore RDRAM untouched immediately after!
+            uint32_t legal_patch_addr = 0;
+            uint32_t legal_saved_w[4] = {};
+            if (cur_id == 6u || next_id == 6u) {
+                uint32_t texrects_before_3d = 0;
+                uint32_t first_mtx_addr = 0;
+                for (uint32_t scan = 0; scan < 0x18000u && (dl_addr + scan + 16u) < 0x01000000u; scan += 8u) {
+                    uint32_t w0 = static_cast<uint32_t>(MEM_W(0, static_cast<int32_t>(0x80000000u | (dl_addr + scan))));
+                    uint32_t op = w0 >> 24;
+                    if (op == 0xE4u) {
+                        ++texrects_before_3d;
+                        scan += 16u; // F3DEX2 G_TEXRECT is 24 bytes (0xE4 + 0xE1 + 0xF1)
+                    } else if (op == 0xDAu) {
+                        first_mtx_addr = dl_addr + scan;
+                        break;
+                    } else if (op == 0xDFu) {
+                        break;
+                    }
+                }
+                if (texrects_before_3d >= 400u && first_mtx_addr != 0u && (first_mtx_addr + 16u) < 0x01000000u) {
+                    legal_patch_addr = first_mtx_addr;
+                    for (uint32_t k = 0; k < 4u; ++k) {
+                        legal_saved_w[k] = static_cast<uint32_t>(MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + k * 4u))));
+                    }
+                    // Emit G_RDPFULLSYNC (0xE9000000 0x00000000) + G_ENDDL (0xDF000000 0x00000000)
+                    MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + 0u)))  = static_cast<int32_t>(0xE9000000u);
+                    MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + 4u)))  = 0;
+                    MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + 8u)))  = static_cast<int32_t>(0xDF000000u);
+                    MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + 12u))) = 0;
+                }
+            }
+
             // Let sp.cpp's sanitized F3DEX2 display list execute unmodified and do NOT call a second empty fullSync()!
             app->processDisplayLists(app->core.RDRAM, dl_addr, dl_addr + real_sz, true);
+
+            if (legal_patch_addr != 0u) {
+                for (uint32_t k = 0; k < 4u; ++k) {
+                    MEM_W(0, static_cast<int32_t>(0x80000000u | (legal_patch_addr + k * 4u))) = static_cast<int32_t>(legal_saved_w[k]);
+                }
+            }
             if (app->state) { app->state->dpInterrupt(); }
             // updateScreen() runs on VBlank in update_screen() so F1 overlay works normally
         }
@@ -1024,6 +1066,25 @@ static int spidey_extract_rom_ui_assets() {
     return 0;
 }
 
+static void spidey_request_quit() {
+    static std::atomic<bool> s_quitting{ false };
+    if (s_quitting.exchange(true)) return;
+    g_running.store(false);
+    if (g_sdl_window) {
+        SDL_HideWindow(g_sdl_window);
+    }
+    // Fail-safe watchdog so Alt+F4 / Window Close NEVER hangs on stuck N64/RT64 threads
+    std::thread([]() {
+        Sleep(250);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }).detach();
+    spidey_settings_save();
+    spidey_audio_shutdown();
+    spidey_buglog_shutdown("Normal game exit (Alt+F4 / Window Close)");
+    timeEndPeriod(1);
+    _exit(0);
+}
+
 int main(int argc, char** argv) {
     timeBeginPeriod(1);
     for (int i = 1; i < argc; ++i) {
@@ -1061,7 +1122,7 @@ int main(int argc, char** argv) {
     spidey_menu_set_close_callback(&spidey_request_close_menu);
 
     spidey_input_set_callbacks(
-        []() { g_running.store(false); ultramodern::quit(); },
+        &spidey_request_quit,
         []() {
             if (g_rt64_ctx && g_rt64_ctx->app) {
                 g_rt64_ctx->app->processDeveloperShortcut(RT64::Application::DeveloperShortcut::Inspector);

@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.2.1)
+VenomProject - Spider-Man (2000) HD Recomp (v0.2.2)
 =====================================================
 
 REQUIREMENTS
@@ -30,10 +30,12 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.2.1). Keep backups of your saves.
-- What's new in v0.2.1: Fixed F2 in-game graphics menu crash after repeated open/close,
-  Level 1 -> Level 2 cutscene and level transition fixed, restored audio FX and crisp
-  font/HUD rendering, and streamlined 5-tab launcher with one-click ROM Setup.
+- This is a work-in-progress fan recompilation (v0.2.2). Keep backups of your saves.
+- What's new in v0.2.2: Fixed Alt+F4 / window close instant clean exit, removed
+  Spider-Man's stray limb peeking onto the startup legal screen, fixed F2 in-game
+  graphics menu crash after repeated open/close, fixed Level 1 -> Level 2 cutscene
+  and level transition, restored audio FX and crisp font/HUD rendering, and
+  streamlined 5-tab launcher with one-click ROM Setup.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
