@@ -4,6 +4,7 @@
 #include "recomp.h"
 #include "funcs.h"
 #include "spidey_input.h"
+#include "spidey_mempak.h"
 #include "spidey_menu.h"
 #include "spidey_bug_logger.h"
 #include "spidey_paths.h"
@@ -393,6 +394,8 @@ ctx->r4 = S32(0x800E4278u);
     uint32_t init_cur  = (uint32_t)MEM_W(0x3270, S32(0x800E << 16));
     uint32_t init_scr  = (uint32_t)MEM_W(0x327C, S32(0x800E << 16));
     spidey_diag_log("[CGAME_RUN] After CGame::Init: CurID=%u NextID=%u Scr=0x%08X\n", init_cur, init_next, init_scr);
+    // Auto-load the latest virtual Controller Pak save note so CONTINUE & unlocks are immediately ready on Main Menu!
+    spidey_mempak_autoload_latest(rdram, ctx);
     // If no state chosen or controller-missing screen (0x14), start at Title/FrontEnd (NextID=2 -> logos/intro, 3 -> CFrontEndScreen)
     if (init_next == 0) {
         MEM_W(0x3274, S32(0x800E << 16)) = 2;

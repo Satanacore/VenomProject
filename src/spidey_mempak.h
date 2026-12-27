@@ -19,6 +19,10 @@ void spidey_pfs_delete_file(uint8_t* rdram, recomp_context* ctx);
 void spidey_pfs_read_write_file(uint8_t* rdram, recomp_context* ctx);
 void spidey_pfs_repair_id(uint8_t* rdram, recomp_context* ctx);
 
+// Auto-load the most recently saved Spider-Man Controller Pak note into RDRAM after CGame::Init
+// so CONTINUE and unlocked levels/gallery are immediately available on the Main Menu after restart.
+void spidey_mempak_autoload_latest(uint8_t* rdram, recomp_context* ctx);
+
 #ifdef __cplusplus
 }
 #endif

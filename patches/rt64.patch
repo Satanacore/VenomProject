@@ -2576,6 +2576,12 @@ index 0000000..602687f
 +{};
 +
 +}  // namespace ffx
+diff --git a/src/contrib/plume b/src/contrib/plume
+--- a/src/contrib/plume
++++ b/src/contrib/plume
+@@ -1 +1 @@
+-Subproject commit d890ac899e505fb30040e037a4037cdeca68f033
++Subproject commit d890ac899e505fb30040e037a4037cdeca68f033-dirty
 diff --git a/src/gbi/rt64_gbi_f3d.cpp b/src/gbi/rt64_gbi_f3d.cpp
 index cf05674..2012bf2 100644
 --- a/src/gbi/rt64_gbi_f3d.cpp
@@ -3032,7 +3038,7 @@ index dccaa87..10ac280 100644
              }
  
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 2afdfe2..247062c 100644
+index 2afdfe2..0167935 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
 @@ -25,6 +25,13 @@ namespace RT64 {
@@ -3057,26 +3063,107 @@ index 2afdfe2..247062c 100644
  
          presentThreadRunning = true;
          presentThread = new std::thread(&PresentQueue::threadLoop, this);
-@@ -117,7 +125,8 @@ namespace RT64 {
+@@ -117,7 +125,39 @@ namespace RT64 {
          RenderTarget *colorTarget = nullptr;
          int32_t framesToPresent = 1;
          bool lockedWorkloadMutex = false;
 -        InterpolatedFrameCounters &frameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
-+        const uint32_t presentBankIndex = ext.sharedResources->interpolatedFramesIndex;
++        uint32_t presentBankIndex = 0;
++        uint32_t bankCountSnapshot = 1;
++        {
++            std::scoped_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
++            presentBankIndex = ext.sharedResources->interpolatedFramesIndex;
++            bankCountSnapshot = std::max<uint32_t>(1u, ext.sharedResources->interpolatedFrames[presentBankIndex].count);
++        }
 +        InterpolatedFrameCounters &frameCounters = ext.sharedResources->interpolatedFrames[presentBankIndex];
++
++        struct ActiveBankGuard {
++            SharedQueueResources *shared = nullptr;
++            int32_t bank = -1;
++            void activate(int32_t b) {
++                bank = b;
++                if (shared != nullptr && bank >= 0) {
++                    std::scoped_lock<std::mutex> lk(shared->interpolatedMutex);
++                    shared->activePresentBank = bank;
++                }
++            }
++            ~ActiveBankGuard() {
++                if (shared != nullptr && bank >= 0) {
++                    {
++                        std::scoped_lock<std::mutex> lk(shared->interpolatedMutex);
++                        if (shared->activePresentBank == bank) {
++                            shared->activePresentBank = -1;
++                        }
++                        auto &fc = shared->interpolatedFrames[bank];
++                        fc.presented = std::max(fc.presented, std::max(fc.count, fc.available));
++                    }
++                    shared->interpolatedCondition.notify_all();
++                }
++            }
++        } activeBankGuard{ ext.sharedResources, -1 };
  
          // TODO: There's a possible race condition interactions that can happen while the workload
          // queue is rendering extra frames and the present event is processed while it's generating
-@@ -288,7 +297,7 @@ namespace RT64 {
+@@ -189,7 +229,10 @@ namespace RT64 {
+                 }
  
-                 if (i < framesToPresent) {
-                     uint32_t targetIndex = usingMSAA ? i : (i - 1);
--                    colorTarget = ext.sharedResources->interpolatedColorTargets[targetIndex].get();
-+                    colorTarget = ext.sharedResources->interpolatedColorTargets[presentBankIndex][targetIndex].get();
+                 if (presentFb->interpolationEnabled) {
+-                    framesToPresent = frameCounters.count;
++                    framesToPresent = std::max<int32_t>(1, int32_t(bankCountSnapshot));
++                    if (framesToPresent > 1) {
++                        activeBankGuard.activate(int32_t(presentBankIndex));
++                    }
                  }
                  else {
-                     colorTarget = nullptr;
-@@ -341,11 +350,63 @@ namespace RT64 {
+                     lockedWorkloadMutex = true;
+@@ -267,35 +310,31 @@ namespace RT64 {
+             }
+         }
+         
++        bool notifiedPresentId = false;
+         for (int32_t i = 0; i < framesToPresent; i++) {
+             uint32_t frameCountersNextPresented = 0;
+             if ((framesToPresent > 1) && (usingMSAA || (i > 0))) {
+-                // Stall until the interpolated color target is available.
++                // Stall until the interpolated color target is available or skipped (e.g. config/resize reset).
+                 const uint32_t targetIndex = usingMSAA ? i : (i - 1);
+                 std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
+                 ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
+-                    return (frameCounters.available > targetIndex) || ((frameCounters.available == targetIndex) && frameCounters.skipped);
++                    return (frameCounters.available > targetIndex) || frameCounters.skipped;
+                 });
+ 
+-                // Do not present any more frames after this one after reaching the last available frame if the workload was skipped.
+-                if ((frameCounters.available == targetIndex) && frameCounters.skipped) {
+-                    framesToPresent = std::min(int(frameCounters.available), i + 1);
+-                    frameCountersNextPresented = frameCounters.count;
++                // Do not present any more frames after this one if the workload or config update skipped remaining frames.
++                auto &bankTargets = ext.sharedResources->interpolatedColorTargets[presentBankIndex];
++                if ((frameCounters.available <= targetIndex) || (targetIndex >= bankTargets.size())) {
++                    framesToPresent = i;
++                    frameCountersNextPresented = std::max(frameCounters.count, frameCounters.available);
++                    colorTarget = nullptr;
+                 }
+                 else {
+                     frameCountersNextPresented = frameCounters.presented + 1;
+-                }
+-
+-                if (i < framesToPresent) {
+-                    uint32_t targetIndex = usingMSAA ? i : (i - 1);
+-                    colorTarget = ext.sharedResources->interpolatedColorTargets[targetIndex].get();
+-                }
+-                else {
+-                    colorTarget = nullptr;
++                    colorTarget = bankTargets[targetIndex].get();
+                 }
+             }
+             else if (framesToPresent == 1) {
+-                frameCountersNextPresented = frameCounters.count;
++                frameCountersNextPresented = std::max<uint32_t>(1u, frameCounters.count);
+             }
+ 
+             uint32_t swapChainIndex = 0;
+@@ -341,11 +380,63 @@ namespace RT64 {
                      }
                  }
                  
@@ -3141,7 +3228,7 @@ index 2afdfe2..247062c 100644
                      viRenderer->render(renderParams);
                  }
  
-@@ -356,7 +417,7 @@ namespace RT64 {
+@@ -356,7 +447,7 @@ namespace RT64 {
  
                  {
                      const std::scoped_lock lock(inspectorMutex);
@@ -3150,7 +3237,7 @@ index 2afdfe2..247062c 100644
                          inspector->draw(commandList);
                      }
                      
-@@ -366,10 +427,30 @@ namespace RT64 {
+@@ -366,10 +457,30 @@ namespace RT64 {
                      RenderCommandSemaphore *waitSemaphore = acquiredSemaphore.get();
                      RenderCommandSemaphore *signalSemaphore = drawSemaphores[swapChainIndex].get();
                      ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, &waitSemaphore, 1, &signalSemaphore, 1, ext.presentGraphicsWorker->commandFence.get());
@@ -3182,11 +3269,14 @@ index 2afdfe2..247062c 100644
              if (lockedWorkloadMutex) {
                  ext.sharedResources->workloadMutex.unlock();
                  lockedWorkloadMutex = false;
-@@ -388,22 +469,6 @@ namespace RT64 {
+@@ -387,31 +498,23 @@ namespace RT64 {
+             // As soon as we're done with the first render target, we notify the workload queue it can proceed.
              if (i == 0) {
                  notifyPresentId(present);
++                notifiedPresentId = true;
              }
--
++        }
+ 
 -            if (presentFrame && swapChainValid) {
 -                // Wait until the approximate time the next present should be at the current intended rate.
 -                if ((presentTimestamp != Timestamp()) && (targetRate > 0) && (targetRate > viOriginalRate)) {
@@ -3202,10 +3292,25 @@ index 2afdfe2..247062c 100644
 -                swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
 -                presentProfiler.logAndRestart();
 -            }
++        if (!notifiedPresentId) {
++            notifyPresentId(present);
          }
      }
  
-@@ -502,13 +567,18 @@ namespace RT64 {
+     void PresentQueue::skipInterpolation() {
+         {
+             std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
+-            InterpolatedFrameCounters &frameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
+-            frameCounters.presented = frameCounters.count;
++            for (int b = 0; b < 2; ++b) {
++                InterpolatedFrameCounters &fc = ext.sharedResources->interpolatedFrames[b];
++                fc.presented = std::max(fc.presented, std::max(fc.count, fc.available));
++            }
++            ext.sharedResources->activePresentBank = -1;
+         }
+ 
+         ext.sharedResources->interpolatedCondition.notify_all();
+@@ -502,13 +605,18 @@ namespace RT64 {
                  skipPresent = skipPresent || ext.swapChain->isEmpty();
  
                  Present &present = presents[processCursor];
@@ -3371,7 +3476,7 @@ index 1da2550..044dbee 100644
                  drawRect.ulx = std::min(drawRect.ulx, int32_t(v[0] * 4.0f));
                  drawRect.uly = std::min(drawRect.uly, int32_t(v[1] * 4.0f));
 diff --git a/src/hle/rt64_shared_queue_resources.h b/src/hle/rt64_shared_queue_resources.h
-index 8858dac..1b8e6dd 100644
+index 8858dac..66d7b09 100644
 --- a/src/hle/rt64_shared_queue_resources.h
 +++ b/src/hle/rt64_shared_queue_resources.h
 @@ -4,6 +4,7 @@
@@ -3382,7 +3487,7 @@ index 8858dac..1b8e6dd 100644
  #include <mutex>
  
  #include "common/rt64_common.h"
-@@ -51,12 +52,17 @@ namespace RT64 {
+@@ -51,12 +52,18 @@ namespace RT64 {
          uint32_t viOriginalRate = 0;
          std::vector<uint32_t> colorImageAddressVector;
          std::unordered_set<uint32_t> colorImageAddressSet;
@@ -3390,6 +3495,7 @@ index 8858dac..1b8e6dd 100644
 +        std::vector<std::unique_ptr<RenderTarget>> interpolatedColorTargets[2];
          InterpolatedFrameCounters interpolatedFrames[2];
          uint32_t interpolatedFramesIndex = 0;
++        int32_t activePresentBank = -1;
          std::mutex interpolatedMutex;
          std::condition_variable interpolatedCondition;
          std::mutex workloadMutex;
@@ -3401,6 +3507,26 @@ index 8858dac..1b8e6dd 100644
  
          void setSwapChainSize(uint32_t width, uint32_t height) {
              std::scoped_lock<std::mutex> configurationLock(configurationMutex);
+@@ -91,8 +98,17 @@ namespace RT64 {
+         }
+ 
+         void updateMultisampling(const RenderMultisampling &multisampling) {
+-            interpolatedFrames[0].skipped = true;
+-            interpolatedFrames[1].skipped = true;
++            {
++                std::scoped_lock<std::mutex> interpolatedLock(interpolatedMutex);
++                interpolatedFrames[0] = {};
++                interpolatedFrames[1] = {};
++                interpolatedFrames[0].skipped = true;
++                interpolatedFrames[1].skipped = true;
++                activePresentBank = -1;
++            }
++            interpolatedCondition.notify_all();
++            interpolatedColorTargets[0].clear();
++            interpolatedColorTargets[1].clear();
+             renderTargetManager.destroyAll();
+             renderTargetManager.setMultisampling(multisampling);
+         }
 diff --git a/src/hle/rt64_state.cpp b/src/hle/rt64_state.cpp
 index 9ab24f8..19a109f 100644
 --- a/src/hle/rt64_state.cpp
@@ -3501,28 +3627,35 @@ index 9ab24f8..19a109f 100644
  
      void State::dumpRDRAM(const std::string &path) {
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index 5a331aa..c024ee7 100644
+index 5a331aa..e8159cf 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
-@@ -255,11 +255,14 @@ namespace RT64 {
+@@ -255,12 +255,21 @@ namespace RT64 {
          
          if (ext.sharedResources->fbConfigChanged || sizeChanged) {
              {
 -                // Wait until the other queue has stopped using the interpolated color targets.
-+                // Wait until the present queue has stopped using BOTH interpolated color target banks.
++                // Signal PresentQueue to finish any active interpolated loop immediately (non-deadlocking:
++                // PresentQueue never waits on WorkloadQueue while activePresentBank >= 0), wait until it exits
++                // interpolated presentation, then clear both banks cleanly.
                  std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
 -                InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
-+                InterpolatedFrameCounters &fc0 = ext.sharedResources->interpolatedFrames[0];
-+                InterpolatedFrameCounters &fc1 = ext.sharedResources->interpolatedFrames[1];
++                ext.sharedResources->interpolatedFrames[0].skipped = true;
++                ext.sharedResources->interpolatedFrames[1].skipped = true;
++                interpolatedLock.unlock();
++                ext.sharedResources->interpolatedCondition.notify_all();
++
++                interpolatedLock.lock();
                  ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
 -                    return curFrameCounters.presented >= curFrameCounters.available;
-+                    bool done0 = (fc0.available == 0) || (fc0.presented >= fc0.available);
-+                    bool done1 = (fc1.available == 0) || (fc1.presented >= fc1.available);
-+                    return done0 && done1;
++                    return ext.sharedResources->activePresentBank < 0;
                  });
++                ext.sharedResources->interpolatedFrames[0] = {};
++                ext.sharedResources->interpolatedFrames[1] = {};
              }
  
-@@ -270,7 +273,8 @@ namespace RT64 {
+             std::scoped_lock<std::mutex> managerLock(ext.sharedResources->managerMutex);
+@@ -270,7 +279,8 @@ namespace RT64 {
              targetManager.destroyAll();
              fbManager.destroyAllTileCopies();
              ext.sharedResources->fbConfigChanged = false;
@@ -3532,7 +3665,7 @@ index 5a331aa..c024ee7 100644
          }
  
          if (ext.sharedResources->userConfigChanged) {
-@@ -425,6 +429,22 @@ namespace RT64 {
+@@ -425,6 +435,22 @@ namespace RT64 {
                      nativeColorWidth = colorImg.width;
                      nativeColorHeight = fbPair.drawColorRect.bottom(true);
  
@@ -3555,7 +3688,7 @@ index 5a331aa..c024ee7 100644
                      // When the target is much bigger than the reference height, we reduce the resolution scaling (but clamped to 1.0).
                      const uint32_t heightThreshold = (workload.viFbSize[1] > 0) ? ((workload.viFbSize[1] * 3) / 2) : 360;
                      uint32_t downsampleMultiplier = workloadConfig.downsampleMultiplier;
-@@ -433,6 +453,21 @@ namespace RT64 {
+@@ -433,6 +459,21 @@ namespace RT64 {
                          downsampleMultiplier = std::max(downsampleMultiplier / 2U, 1U);
                      }
  
@@ -3577,7 +3710,7 @@ index 5a331aa..c024ee7 100644
                      if (fbPair.depthRead || fbPair.depthWrite || fbPair.fastPaths.clearDepthOnly) {
                          uint32_t depthAddress = fbPair.fastPaths.clearDepthOnly ? colorImg.address : depthImg.address;
                          depthFb = &fbManager.get(depthAddress, G_IM_SIZ_16b, nativeColorWidth, nativeColorHeight);
-@@ -706,9 +741,39 @@ namespace RT64 {
+@@ -706,9 +747,39 @@ namespace RT64 {
              
              // Record all framebuffer pairs.
              uint32_t framebufferIndex = 0;
@@ -3617,7 +3750,7 @@ index 5a331aa..c024ee7 100644
                  fbManager.recordOperations(ext.workloadGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                      fbPair.startFbOperations, targetManager, fixedResScale, f, workload.submissionFrame);
  
-@@ -808,6 +873,9 @@ namespace RT64 {
+@@ -808,6 +879,9 @@ namespace RT64 {
                      // Do the resolve if using MSAA while target override is active and we're on the correct framebuffer pair index.
                      if (usingMSAA && (overrideTarget != nullptr) && ((uint32_t)overrideTargetFbPairIndex == f)) {
                          overrideTarget->resize(ext.workloadGraphicsWorker, colorTarget->width, colorTarget->height);
@@ -3627,42 +3760,53 @@ index 5a331aa..c024ee7 100644
                          overrideTarget->resolveFromTarget(ext.workloadGraphicsWorker, colorTarget, ext.shaderLibrary);
                      }
  
-@@ -1020,15 +1088,13 @@ namespace RT64 {
+@@ -1020,30 +1094,34 @@ namespace RT64 {
  
                  ext.sharedResources->viOriginalRate = workload.viOriginalRate;
                  
 -                // Get the current and previous set of frame counters. The other set can be in use by the present queue. Skip if no new present event has arrived before this workload event.
+-                InterpolatedFrameCounters &prevFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
 +                // Get the current and previous set of frame counters. The other set can be in use by the present queue.
-                 InterpolatedFrameCounters &prevFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
                  const bool useDifferentCounters = (lastPresentId != workload.presentId);
-                 if (useDifferentCounters) {
-                     ext.sharedResources->interpolatedFramesIndex = ext.sharedResources->interpolatedFramesIndex ^ 1;
-                     lastPresentId = workload.presentId;
-                 }
+-                if (useDifferentCounters) {
+-                    ext.sharedResources->interpolatedFramesIndex = ext.sharedResources->interpolatedFramesIndex ^ 1;
+-                    lastPresentId = workload.presentId;
+-                }
 -                // If the same set of counters is used, we wait until the presentation of its targets is finished so the targets are available to use. Waiting is ignored
 -                // if the frame counter has never presented anything yet, as it'll only be a valid value if the previous present event actually did something.
-                 else if (generateInterpolatedFrames) {
+-                else if (generateInterpolatedFrames) {
++                uint32_t curBankIndex = 0;
++                {
                      std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
-                     ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
-@@ -1036,14 +1102,23 @@ namespace RT64 {
-                     });
+-                    ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
+-                        return (prevFrameCounters.presented == 0) || (prevFrameCounters.presented >= prevFrameCounters.available);
+-                    });
++                    if (useDifferentCounters) {
++                        ext.sharedResources->interpolatedFramesIndex = ext.sharedResources->interpolatedFramesIndex ^ 1;
++                        lastPresentId = workload.presentId;
++                    }
++                    curBankIndex = ext.sharedResources->interpolatedFramesIndex;
++                    if (generateInterpolatedFrames) {
++                        // Wait only if PresentQueue is actively presenting from THIS bank (passes immediately under normal
++                        // double-buffered pacing and never deadlocks if an older bank was skipped or non-interpolated).
++                        ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
++                            return ext.sharedResources->activePresentBank != int32_t(curBankIndex);
++                        });
++                    }
++                    InterpolatedFrameCounters &curFrameCountersInit = ext.sharedResources->interpolatedFrames[curBankIndex];
++                    curFrameCountersInit.skipped = false;
++                    curFrameCountersInit.presented = 0;
++                    curFrameCountersInit.available = 0;
++                    curFrameCountersInit.count = displayFrames;
                  }
++                InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[curBankIndex];
  
 -                InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
-+                const uint32_t curBankIndex = ext.sharedResources->interpolatedFramesIndex;
-+                InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[curBankIndex];
-+                if (useDifferentCounters && generateInterpolatedFrames) {
-+                    // Ensure the alternate bank from 2 frames ago is completely done presenting (passes immediately under normal pacing).
-+                    std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
-+                    ext.sharedResources->interpolatedCondition.wait(interpolatedLock, [&]() {
-+                        return (curFrameCounters.available == 0) || (curFrameCounters.presented >= curFrameCounters.available);
-+                    });
-+                }
-                 curFrameCounters.skipped = false;
-                 curFrameCounters.presented = 0;
-                 curFrameCounters.available = 0;
-                 curFrameCounters.count = displayFrames;
- 
+-                curFrameCounters.skipped = false;
+-                curFrameCounters.presented = 0;
+-                curFrameCounters.available = 0;
+-                curFrameCounters.count = displayFrames;
+-
 -                // Create as many render targets as required to store the interpolated targets.
 -                auto &interpolatedTargets = ext.sharedResources->interpolatedColorTargets;
 +                // Create as many render targets as required in this bank so WorkloadQueue can render all sub-frames
@@ -3671,7 +3815,7 @@ index 5a331aa..c024ee7 100644
                  const bool usingMSAA = (ext.sharedResources->renderTargetManager.multisampling.sampleCount > 1);
                  const bool usesHDR = ext.sharedResources->renderTargetManager.usesHDR;
                  uint32_t requiredFrames = (usingMSAA && generateInterpolatedFrames) ? displayFrames : (displayFrames - 1);
-@@ -1056,23 +1131,27 @@ namespace RT64 {
+@@ -1056,23 +1134,27 @@ namespace RT64 {
                  }
                  
                  const int64_t originalTimeMicro = (workload.viOriginalRate > 0) ? (1000000 / workload.viOriginalRate) : 0;
@@ -3706,7 +3850,7 @@ index 5a331aa..c024ee7 100644
                              continue;
                          }
                      }
-@@ -1084,20 +1163,10 @@ namespace RT64 {
+@@ -1084,20 +1166,10 @@ namespace RT64 {
                          displayTicks += workload.viOriginalRate;
                          curFrameWeight = std::clamp((workloadConfig.targetRate + displayTicks - logicalTicks) / float(workloadConfig.targetRate), 0.0f, 1.0f);
  
@@ -3729,7 +3873,7 @@ index 5a331aa..c024ee7 100644
                              targetIndex++;
                          }
                      }
-@@ -1132,7 +1201,11 @@ namespace RT64 {
+@@ -1132,7 +1204,11 @@ namespace RT64 {
                      if (generateInterpolatedFrames && (usingMSAA || (frame > 0))) {
                          {
                              std::scoped_lock<std::mutex> cursorLock(cursorMutex);
@@ -3742,7 +3886,7 @@ index 5a331aa..c024ee7 100644
                          }
  
                          {
-@@ -1143,6 +1216,7 @@ namespace RT64 {
+@@ -1143,6 +1219,7 @@ namespace RT64 {
  
                          // Add the amount of display ticks that correspond to the remaining frames.
                          if (skipWorkloadNow) {
@@ -3887,10 +4031,10 @@ index 133c039..4f8e63c 100644
                      // A regular rectangle that should correct its misalignment.
 diff --git a/src/render/rt64_fsr4.cpp b/src/render/rt64_fsr4.cpp
 new file mode 100644
-index 0000000..8ea4fd9
+index 0000000..1441ef0
 --- /dev/null
 +++ b/src/render/rt64_fsr4.cpp
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,620 @@
 +//
 +// RT64 - AMD FidelityFX Super Resolution 4.1.2 (SDK v2.4.0) Integration
 +// Dynamically loads official signed amd_fidelityfx_loader_vk.dll / amd_fidelityfx_loader_dx12.dll
@@ -4365,8 +4509,10 @@ index 0000000..8ea4fd9
 +
 +        activeRenderW = std::clamp<uint32_t>(activeRenderW, 64u, std::min(colorTexW, ceilW));
 +        activeRenderH = std::clamp<uint32_t>(activeRenderH, 64u, std::min(colorTexH, ceilH));
-+        upscaleW = std::clamp<uint32_t>(std::max(upscaleW, activeRenderW), 64u, ceilW);
-+        upscaleH = std::clamp<uint32_t>(std::max(upscaleH, activeRenderH), 64u, ceilH);
++        // AMD FSR 3.1/4 supports up to 3.0x per-axis upscale ratio; clamp target to <= 3x render size
++        // (e.g. 640x480 -> 3840x2160 on 4K displays is 4.5x; the VI pass cleanly scales the remainder).
++        upscaleW = std::clamp<uint32_t>(std::max(upscaleW, activeRenderW), 64u, std::min(ceilW, activeRenderW * 3u));
++        upscaleH = std::clamp<uint32_t>(std::max(upscaleH, activeRenderH), 64u, std::min(ceilH, activeRenderH * 3u));
 +
 +        if (!ensureContext(presentWorker, device, commandList, ceilW, ceilH, ceilW, ceilH)) {
 +            return nullptr;
