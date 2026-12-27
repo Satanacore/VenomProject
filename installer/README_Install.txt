@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.2.6)
+VenomProject - Spider-Man (2000) HD Recomp (v0.3.0)
 =====================================================
 
 REQUIREMENTS
@@ -30,19 +30,26 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.2.6). Keep backups of your saves.
-- What's new in v0.2.6: Fixed true edge-to-edge 16:9 Widescreen Expand across
-  all 3D gameplay and cutscenes (eliminating the 4:3 pillarbox caused by the
-  N64 game's 8px CRT safe-area scissor/viewport margin while keeping 2D menus,
-  comics, and HUD icons unstretched) and added synced 16:9 Widescreen toggles
-  to both SpideyLauncher and the in-game [F2] menu.
-  Includes v0.2.5 Level 2 -> Level 3 ("Hostage Situation" / Bank Interior)
-  transition fix (34-case FUN_80045cd0 switch table), Level 1 rooftop/world
-  geometry fix, FPS-decoupled Windows WASAPI audio via hardware AI FIFO pacing
-  + lock-free Studio DSP with Bluetooth A2DP/HFP failover & hot-swap, Virtual
-  N64 Controller Pak saving & loading (config\saves\spidey_mempak.sav),
-  instant Alt+F4 exit, clean legal screen, F2 menu stability fix, and
-  streamlined 5-tab ROM Setup launcher.
+- This is a work-in-progress fan recompilation (v0.3.0). Keep backups of your saves.
+- What's new in v0.3.0:
+  * Fixed RT64 Fullscreen / In-Game [F2] Display Freeze Deadlock: switching to
+    Borderless Fullscreen (or pressing F11) while [F2] is open, or toggling HD
+    Remaster Enhancements / MSAA / Resolution Scale / FSR4 / Ray-Tracing in
+    fullscreen no longer freezes the displayed frame. Added safe active-bank
+    synchronization between RT64's PresentQueue and WorkloadQueue plus <=3x FSR
+    upscale clamping on 4K displays at Auto resolution scale.
+  * Fixed Controller Pak Save Persistence & Instant CONTINUE After Restart /
+    Crash: automatically reloads the most recently saved Spider-Man Controller
+    Pak slot (config\saves\spidey_mempak.sav + spidey_mempak.last) at startup
+    so "CONTINUE" is immediately ready after relaunching, plus Launcher reload
+    of spidey_settings.json after exiting the game.
+  * Verified Scorpion Boss Fight (Level 4 — "Spidey vs. Scorpion" / l2a2_t) and
+    progression into "Police Chopper Chase" (l3a1_t) in edge-to-edge 16:9 HD at
+    180 FPS with active audio.
+  * Includes all prior v0.2.x updates: True edge-to-edge 16:9 Widescreen Mode
+    with synced Launcher & [F2] toggles, Level 3 ("Hostage Situation") switch
+    table fix, FPS-decoupled WASAPI / SDL2 audio, Virtual N64 Controller Pak,
+    instant Alt+F4 exit, clean legal screen, and 5-tab ROM Setup launcher.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
