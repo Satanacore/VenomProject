@@ -8,6 +8,10 @@
 #define MyAppURL "https://github.com/Satanacore/VenomProject"
 #define MyAppExeName "SpideyLauncher.exe"
 #define MyAppId "{{B6E3C1F2-7D4A-4F5B-9C2E-1A6D8F0E5B21}"
+; Override with ISCC /DReleaseDir=<folder> to package binaries from another build dir.
+#ifndef ReleaseDir
+  #define ReleaseDir "..\build\Release"
+#endif
 
 [Setup]
 AppId={#MyAppId}
@@ -41,8 +45,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\build\Release\SpideyLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\SpideyHDRecomp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\SpideyLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\SpideyHDRecomp.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; App-local Microsoft VC++ runtime (copied from the MSVC redistributable) so the
 ; game and launcher start on clean Windows 10/11 machines without a VC++ install.
 Source: "redist\x64\concrt140.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -54,13 +58,13 @@ Source: "redist\x64\msvcp140_codecvt_ids.dll"; DestDir: "{app}"; Flags: ignoreve
 Source: "redist\x64\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "redist\x64\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "redist\x64\vcruntime140_threads.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\SDL2.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\dxcompiler.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\dxil.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\amd_fidelityfx_loader_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\amd_fidelityfx_upscaler_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\amd_fidelityfx_loader_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\Release\amd_fidelityfx_upscaler_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\SDL2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\dxcompiler.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\dxil.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\amd_fidelityfx_loader_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\amd_fidelityfx_upscaler_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\amd_fidelityfx_loader_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\amd_fidelityfx_upscaler_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\decompressed_rdram.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\launcher_bg.jpg"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\game_ui\*"; DestDir: "{app}\assets\game_ui"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -6,21 +6,22 @@ REQUIREMENTS
 - A Vulkan- or Direct3D 12-capable graphics card
 - Your own legally obtained copy of the original Spider-Man (USA) N64 ROM
 - No compiler, CMake, Python or Visual C++ Redistributable install is needed:
-  all required runtime DLLs are included in this folder.
+  the prebuilt game executable and all required runtime DLLs are included.
 
 HOW TO PLAY
 1. Start SpideyLauncher.exe.
 2. Provide your ROM in either of these ways:
    - Place your ROM in this folder and name it "Spider-Man (USA).z64", or
-   - In SpideyLauncher.exe, open the "BUILD STUDIO" tab, click "Select ROM..."
-     and choose your .z64, .v64 or .n64 file. Then return to "HOME & PLAY"
-     and press "PLAY SPIDER-MAN". The launcher copies and normalizes the ROM
-     into this folder automatically (no compile/build step is required).
-3. Press "PLAY SPIDER-MAN" in SpideyLauncher.exe.
+   - In SpideyLauncher.exe, open the "ROM SETUP" tab, click "Select ROM..."
+     and choose your .z64, .v64 or .n64 file, then press
+     "COPY ROM & PLAY SPIDER-MAN" (or return to "HOME & PLAY" and press
+     "PLAY SPIDER-MAN"). The launcher copies and normalizes the ROM into this
+     folder automatically.
+3. No compile/build step is required.
 
 FILES IN THIS FOLDER
 - SpideyLauncher.exe       : Studio launcher (settings, controller, graphics, Play button)
-- SpideyHDRecomp.exe       : Game executable (recompiled Spider-Man 2000 + RT64 renderer)
+- SpideyHDRecomp.exe       : Prebuilt game executable (recompiled Spider-Man 2000 + RT64 renderer)
 - decompressed_rdram.bin   : Runtime boot image required by the game - do NOT delete or rename
 - SDL2.dll, dxcompiler.dll, dxil.dll, amd_fidelityfx_*.dll,
   msvcp140*.dll, vcruntime140*.dll, concrt140.dll : Runtime dependencies
@@ -31,8 +32,8 @@ FILES IN THIS FOLDER
 NOTES
 - This is a work-in-progress fan recompilation (v0.1.0). Keep backups of your saves.
 - Settings can be changed in the launcher or in-game with F2.
-- The Build Studio's compile/recompile buttons are for developers with the full
-  source tree and are not needed to play.
+- Build/recompile tools are only included in the source code checkout, not in
+  this installed release.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
   and the VenomProject Discord: https://discord.gg/v667BEU7dt

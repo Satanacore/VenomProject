@@ -53,6 +53,17 @@ static bool spidey_is_cmake_build_dir(const std::string& dir) {
     return fs::exists(fs::path(dir) / "CMakeCache.txt", ec);
 }
 
+// True only when the launcher is running from the full source checkout (or a
+// CMake build tree of it). Installed/portable copies ship the prebuilt game
+// executable and therefore expose only ROM Setup, never the developer build UI.
+static bool spidey_has_dev_source_tree() {
+    std::error_code ec;
+    fs::path root(spidey_root_dir());
+    return fs::exists(root / "CMakeLists.txt", ec) &&
+           fs::exists(root / "src" / "launcher.cpp", ec);
+}
+static const bool kDevBuild = spidey_has_dev_source_tree();
+
 static const std::string kProjectRoot  = spidey_root_dir();
 static const std::string kSettingsPath = spidey_path("spidey_settings.json");
 static const std::string kLauncherCfg  = spidey_path("spidey_launcher.cfg");
@@ -266,12 +277,14 @@ static void refresh_environment_status() {
 static void save_build_cfg() {
     std::ofstream out(kLauncherCfg);
     if (!out) return;
-    out << "rom_path=" << g_bcfg.rom_path << "\n"
-        << "symbols_path=" << g_bcfg.symbols_path << "\n"
-        << "n64recomp_exe=" << g_bcfg.n64recomp_exe << "\n"
-        << "recompiled_funcs_dir=" << g_bcfg.recompiled_funcs_dir << "\n"
-        << "build_dir=" << g_bcfg.build_dir << "\n"
-        << "bg_image_path=" << g_bcfg.bg_image_path << "\n"
+    out << "rom_path=" << g_bcfg.rom_path << "\n";
+    if (kDevBuild) {
+        out << "symbols_path=" << g_bcfg.symbols_path << "\n"
+            << "n64recomp_exe=" << g_bcfg.n64recomp_exe << "\n"
+            << "recompiled_funcs_dir=" << g_bcfg.recompiled_funcs_dir << "\n"
+            << "build_dir=" << g_bcfg.build_dir << "\n";
+    }
+    out << "bg_image_path=" << g_bcfg.bg_image_path << "\n"
         << "bg_dim=" << g_bcfg.bg_dim << "\n";
 }
 
@@ -284,18 +297,26 @@ static void load_build_cfg() {
         if (eq == std::string::npos) continue;
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "rom_path") g_bcfg.rom_path = v;
-        else if (k == "symbols_path") g_bcfg.symbols_path = v;
-        else if (k == "n64recomp_exe") g_bcfg.n64recomp_exe = v;
-        else if (k == "recompiled_funcs_dir") g_bcfg.recompiled_funcs_dir = v;
-        else if (k == "build_dir") g_bcfg.build_dir = v;
         else if (k == "bg_image_path" && !v.empty()) g_bcfg.bg_image_path = v;
         else if (k == "bg_dim") { try { g_bcfg.bg_dim = std::clamp(std::stof(v), 0.10f, 0.78f); } catch (...) {} }
+        else if (kDevBuild && k == "symbols_path") g_bcfg.symbols_path = v;
+        else if (kDevBuild && k == "n64recomp_exe") g_bcfg.n64recomp_exe = v;
+        else if (kDevBuild && k == "recompiled_funcs_dir") g_bcfg.recompiled_funcs_dir = v;
+        else if (kDevBuild && k == "build_dir") g_bcfg.build_dir = v;
     }
     if (!safe_exists(g_bcfg.bg_image_path) && safe_exists(kDefaultBgImg)) {
         g_bcfg.bg_image_path = kDefaultBgImg;
     }
     if (!safe_exists(g_bcfg.rom_path) && safe_exists(kGameRomDst)) {
         g_bcfg.rom_path = kGameRomDst;
+    }
+    if (!kDevBuild) {
+        // Installed/portable copy: ignore any developer paths left in an old cfg.
+        g_bcfg.symbols_path.clear();
+        g_bcfg.n64recomp_exe.clear();
+        g_bcfg.recompiled_funcs_dir.clear();
+        g_bcfg.build_dir.clear();
+        return;
     }
     // Drop stale tool/build-folder paths from a previous machine/checkout so
     // the user explicitly picks the build folder that exists on this PC.
@@ -437,19 +458,25 @@ static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std
 static void launch_game_now() {
     save_game_settings();
     if (!safe_exists(kGameExe)) {
-        show_toast("Executable missing - click Rebuild in Build Studio!", 4.0f);
-        g_active_tab = TAB_BUILD;
+        if (kDevBuild) {
+            show_toast("Executable missing - click Rebuild in Build Studio!", 4.0f);
+            g_active_tab = TAB_BUILD;
+        } else {
+            show_toast("SpideyHDRecomp.exe is missing - please reinstall VenomProject", 4.5f);
+        }
         return;
     }
     // The game reads Spider-Man (USA).z64 from the root folder. If it is not
-    // there yet but the user selected a ROM in Build Studio, install it now.
+    // there yet but the user selected a ROM, install it now.
     if (!safe_exists(kGameRomDst)) {
         std::string title;
         if (safe_exists(g_bcfg.rom_path) && normalize_and_copy_rom(fs::path(g_bcfg.rom_path), fs::path(kGameRomDst), title)) {
             add_log("[OK] Installed ROM: \"" + title + "\" -> " + kGameRomDst);
             refresh_environment_status();
         } else {
-            show_toast("ROM missing - select your Spider-Man (USA) .z64 ROM in Build Studio!", 4.5f);
+            show_toast(kDevBuild
+                ? "ROM missing - select your Spider-Man (USA) .z64 ROM in Build Studio!"
+                : "ROM missing - select your Spider-Man (USA) ROM in ROM Setup!", 4.5f);
             g_active_tab = TAB_BUILD;
             return;
         }
@@ -528,6 +555,11 @@ static int run_command_logged(const std::string& cmd) {
 }
 
 static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_launch) {
+    if (!kDevBuild) {
+        add_log("[ERROR] Build/recompile tools are only available in the source checkout. This installed release already includes the prebuilt game executable.");
+        show_toast("This release includes the prebuilt game executable", 3.5f);
+        return;
+    }
     if (run_compile) {
         if (g_bcfg.build_dir.empty()) {
             add_log("[ERROR] No build folder selected. Click \"Select Build Folder...\" and choose where CMake should build the project.");
@@ -1099,10 +1131,11 @@ static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
     ImGui::TextColored(g_rom_valid ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(1.0f, 0.42f, 0.36f, 1.0f),
         "ROM: %s", g_rom_title.c_str());
     ImGui::TextDisabled("FORMAT: %s", g_rom_format.empty() ? "UNKNOWN" : g_rom_format.c_str());
+    const char* bin_status = g_exe_exists ? "READY (RELEASE)" : (kDevBuild ? "NEEDS BUILD" : "MISSING (REINSTALL)");
     ImGui::TextColored(g_exe_exists ? ImVec4(0.35f, 0.95f, 0.55f, 1.0f) : ImVec4(1.0f, 0.72f, 0.32f, 1.0f),
-        "BINARY: %s", g_exe_exists ? "READY (RELEASE)" : "NEEDS BUILD");
+        "BINARY: %s", bin_status);
     ImGui::SetCursorPos(ImVec2(14.0f, sys_h - 36.0f));
-    if (ImGui::Button("OPEN BUILD STUDIO", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_BUILD;
+    if (ImGui::Button(kDevBuild ? "OPEN BUILD STUDIO" : "OPEN ROM SETUP", ImVec2(sys_w - 28.0f, 24.0f))) g_active_tab = TAB_BUILD;
     end_spidey_card();
 
     ImGui::SameLine(0.0f, gap);
@@ -1569,6 +1602,82 @@ static void draw_page_controller(const SpideyControllerStatus& st) {
 static void draw_page_build() {
     float avail_w = ImGui::GetContentRegionAvail().x;
 
+    if (!kDevBuild) {
+        // Installed/portable release: ROM Setup only. The prebuilt game
+        // executable is already shipped, so no compiler/build tools are exposed.
+        bool launch_now = false;
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+        ImGui::BeginChild("CardRomSetup", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
+        {
+            ImVec2 c0 = ImGui::GetWindowPos();
+            draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 268.0f),
+                IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
+                IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(55, 210, 115, 220));
+        }
+        ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
+        ImGui::BeginGroup();
+        if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
+        if (g_font_h2) ImGui::PushFont(g_font_h2);
+        ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "SPIDER-MAN ROM SETUP");
+        if (g_font_h2) ImGui::PopFont();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(avail_w - 20.0f);
+        ImGui::TextWrapped(
+            "This release includes the prebuilt game executable. Select your legally obtained Spider-Man (USA) "
+            "N64 ROM (.z64, .v64 or .n64). The launcher will copy and normalize it into this folder automatically; "
+            "no compiler, CMake, Python or other build tools are required.");
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+
+        char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
+        ImGui::TextDisabled("Spider-Man (USA) N64 ROM (.z64 / .v64 / .n64)");
+        ImGui::SetNextItemWidth(avail_w - 195.0f);
+        if (ImGui::InputText("##rom", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Select ROM...", ImVec2(155.0f, 0.0f))) {
+            nfdu8char_t* outPath = nullptr;
+            nfdu8filteritem_t filters[1] = { { "N64 ROMs", "z64,v64,n64" } };
+            if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
+                g_bcfg.rom_path = outPath;
+                NFD_FreePathU8(outPath);
+                save_build_cfg();
+                refresh_environment_status();
+                add_log("[OK] Selected ROM: " + g_bcfg.rom_path);
+                show_toast("ROM path updated");
+            }
+        }
+        ImGui::Spacing();
+        if (g_rom_valid) {
+            ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "ROM READY: %.28s  (%s)", g_rom_title.c_str(), g_rom_format.c_str());
+        } else if (!g_bcfg.rom_path.empty() && safe_exists(g_bcfg.rom_path)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Selected file is not a valid N64 ROM.");
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "No ROM selected yet.");
+        }
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.54f, 0.28f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.36f, 1.0f));
+        if (ImGui::Button("COPY ROM & PLAY SPIDER-MAN", ImVec2(340.0f, 38.0f))) launch_now = true;
+        ImGui::PopStyleColor(2);
+        ImGui::EndGroup();
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
+
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f), "HOW TO PLAY");
+        ImGui::PushTextWrapPos(avail_w - 12.0f);
+        ImGui::TextWrapped(
+            "1. Select your Spider-Man (USA) ROM above (or place it in this folder as \"Spider-Man (USA).z64\").\n"
+            "2. Press COPY ROM & PLAY SPIDER-MAN, or return to HOME & PLAY and press PLAY SPIDER-MAN.\n"
+            "3. Settings, controller bindings and graphics options can be changed in the launcher or in-game with F2.");
+        ImGui::PopTextWrapPos();
+
+        if (launch_now) launch_game_now();
+        return;
+    }
+
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("CardBuildPaths", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
@@ -1990,7 +2099,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             { TAB_HOME,       "HOME & PLAY",       "PROFILES & STATUS",  &g_assets.spideyhbar },
             { TAB_GRAPHICS,   "FSR 4.1.2 + 16X",   "UPSCALER & RTGI",    &g_assets.icon_2099 },
             { TAB_CONTROLLER, "CONTROLS",          "LIVE TEST & REMAP",  &g_assets.abutton },
-            { TAB_BUILD,      "BUILD STUDIO",      "ROM & CMAKE",        &g_assets.icon_armor },
+            { TAB_BUILD,      kDevBuild ? "BUILD STUDIO" : "ROM SETUP", kDevBuild ? "ROM & CMAKE" : "SELECT YOUR ROM", &g_assets.icon_armor },
             { TAB_HOTKEYS,    "HOTKEYS & BG",      "PATHS & VENOM BG",   &g_assets.webcart }
         };
         for (const auto& n : navs) {
