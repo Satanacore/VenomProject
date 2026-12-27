@@ -7,22 +7,48 @@ uses_mips3_float_mode = false
 single_file_output = false
 
 [patches]
-stubs = ["FUN_80017b00", "FUN_80002a74", "FUN_80002d30", "FUN_80003690", "FUN_800074f0", "FUN_80008050", "FUN_800cab78", "FUN_80016cd0", "FUN_80016cdc", "FUN_80019a30", "FUN_80019ba4", "FUN_8001a9e0", "FUN_8001ad40", "FUN_8001c424", "FUN_8001c450", "FUN_8001d2d0", "FUN_8001d2f8", "FUN_8001d31c", "FUN_8001d340", "FUN_8001d360", "FUN_8001d388", "FUN_8001d3b0", "FUN_8001d3d8", "FUN_8001d3fc", "FUN_8001d424", "FUN_8001d448", "FUN_8001d470", "FUN_8001d498", "FUN_8001d4c0", "FUN_8001d4e4", "FUN_8001d50c", "FUN_8001d534", "FUN_8001d548", "FUN_8001d55c", "FUN_8001d570", "FUN_8001d57c", "FUN_8001d59c", "FUN_8001d6b4", "FUN_8001ecdc", "FUN_8001ecf4", "FUN_8001ed10", "FUN_8001ed28", "FUN_8001ed44", "FUN_8001ed9c", "FUN_8001edb8", "FUN_8001edd4", "FUN_8001edec", "FUN_8001ee38", "FUN_8001ee68", "FUN_8001ee78", "FUN_8001ee90", "FUN_8001eea8", "FUN_8001eec0", "FUN_8001eed8", "FUN_8001eef4", "FUN_8001ef14", "FUN_8001ef34", "FUN_8001ef50", "FUN_8001ef6c", "FUN_8001ef88", "FUN_8001efa8", "FUN_8001efc8", "FUN_8001efe4", "FUN_8001f000", "FUN_8001f01c", "FUN_8001f038", "FUN_8001f0b0", "FUN_8001f1a0", "FUN_80020600", "FUN_80020ccc", "FUN_80020cf0", "FUN_80020d4c", "FUN_80020d6c", "FUN_80020d74", "FUN_80020d80", "FUN_80020d88", "FUN_80020d90", "FUN_80020d9c", "FUN_80020da4", "FUN_80020db0", "FUN_80020db8", "FUN_80020dc0", "FUN_80025bec", "FUN_8002a2bc", "FUN_8002dd28", "FUN_8002e070", "FUN_8002f1c4", "FUN_8002fad4", "FUN_8002fdc8", "FUN_8002ff90", "FUN_8002ffac", "FUN_80030460", "FUN_80030920", "FUN_800311a4", "FUN_800318d0", "FUN_80032ad4", "FUN_80038698", "FUN_800392e4", "FUN_800398b0", "FUN_8003c968", "FUN_800421d8", "FUN_8004559c", "FUN_80045cd0", "FUN_80045cfc", "FUN_80047b80", "FUN_8004ce40", "FUN_8004ec88", "FUN_80055e60", "FUN_80057320", "FUN_8005a6a0", "FUN_8006027c", "FUN_80061238", "FUN_80071660", "FUN_8007dbd4", "FUN_8007fb08", "FUN_800871fc", "FUN_800881b0", "FUN_80088a00", "FUN_8008cb50", "FUN_80092e94", "FUN_80094154", "FUN_800941a4", "FUN_800942a8", "FUN_8009435c", "FUN_80094410", "FUN_800945cc", "FUN_80096180", "FUN_80096e1c", "FUN_800a1b30", "FUN_800a2988", "FUN_800a4420", "FUN_800a4688", "FUN_800a5b00", "FUN_800a675c", "FUN_800a6a38", "FUN_800ab798", "FUN_800bfa98", "FUN_800c0420", "FUN_800c7048", "FUN_800c70d8", "FUN_800c735c", "FUN_800c76d4", "FUN_800c78ec", "FUN_800c7a44", "FUN_800c7a80", "FUN_800c7bc0", "FUN_800c7d4c", "FUN_800ca6e8", "FUN_800d887c", "FUN_800d8974", "FUN_800dc60c", "FUN_800dc9b0", "FUN_800de014", "FUN_800e0e90", "FUN_800e1eb0", "FUN_800e3130", "FUN_800eb6f8"]
+ignored = ["FUN_800d9f3c", "FUN_80024ad4", "FUN_80024adc", "FUN_80024ae4", "FUN_80024aec"]
+stubs = ["FUN_80002a74", "FUN_80002d30", "FUN_80003690", "FUN_80008050", "FUN_80016cd0", "FUN_80016cdc", "FUN_80019a30", "FUN_80019ba4", "FUN_8001a9e0", "FUN_8001ad40", "FUN_8001c424", "FUN_8001c450", "FUN_8001d2d0", "FUN_8001d2f8", "FUN_8001d31c", "FUN_8001d340", "FUN_8001d360", "FUN_8001d388", "FUN_8001d3b0", "FUN_8001d3d8", "FUN_8001d3fc", "FUN_8001d424", "FUN_8001d448", "FUN_8001d470", "FUN_8001d498", "FUN_8001d4c0", "FUN_8001d4e4", "FUN_8001d50c", "FUN_8001d534", "FUN_8001d548", "FUN_8001d55c", "FUN_8001d570", "FUN_8001d57c", "FUN_8001d59c", "FUN_8001d6b4", "FUN_8001ecdc", "FUN_8001ecf4", "FUN_8001ed10", "FUN_8001ed28", "FUN_8001ed44", "FUN_8001ed9c", "FUN_8001edb8", "FUN_8001edd4", "FUN_8001edec", "FUN_8001ee38", "FUN_8001ee68", "FUN_8001ee78", "FUN_8001ee90", "FUN_8001eea8", "FUN_8001eec0", "FUN_8001eed8", "FUN_8001eef4", "FUN_8001ef14", "FUN_8001ef34", "FUN_8001ef50", "FUN_8001ef6c", "FUN_8001ef88", "FUN_8001efa8", "FUN_8001efc8", "FUN_8001efe4", "FUN_8001f000", "FUN_8001f01c", "FUN_8001f038", "FUN_8001f0b0", "FUN_8001f1a0", "FUN_80020600", "FUN_80020ccc", "FUN_80020cf0", "FUN_80020d4c", "FUN_80020d6c", "FUN_80020d74", "FUN_80020d80", "FUN_80020d88", "FUN_80020d90", "FUN_80020d9c", "FUN_80020da4", "FUN_80020db0", "FUN_80020db8", "FUN_80020dc0", "FUN_8007dbd4", "FUN_80088a00", "FUN_800a4420", "FUN_800a675c", "FUN_800a6a38", "FUN_800eb6f8"]
 
 [[patches.hook]]
 func = "FUN_800c15fc"
-before_vram = 0x800C15FC
-text = "spidey_log_hex(\"BOOTROM_STUBBED\", 1); goto after_2;"
+before_vram = 0x800C1668
+text = "spidey_log_hex(\"BOOTROM_STUBBED\", 1); ctx->r29 = S32(0x807BFFF0u); { recomp_context qctx = *ctx; qctx.r4 = S32(0x807F1000u); qctx.r5 = S32(0x807F1020u); qctx.r6 = 1; osCreateMesgQueue_recomp(rdram, &qctx); }"
 
 [[patches.hook]]
 func = "FUN_800c0e30"
 before_vram = 0x800C0E30
-text = "spidey_hook_cgame_run(rdram, ctx);"
+text = "spidey_hook_cgame_run(rdram, ctx); return;"
 
 [[patches.hook]]
 func = "FUN_80023ae0"
 before_vram = 0x80023AE0
-text = "spidey_hook_cgame_update(rdram, ctx); return;"
+text = "spidey_hook_cgame_update(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_80024be8"
+before_vram = 0x80024BE8
+text = "spidey_hook_level_lookup(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_800be570"
+before_vram = 0x800BE570
+text = "spidey_hook_memset(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_800c1f48"
+before_vram = 0x800C1F48
+text = "MEM_W(0x80, ctx->r5) = 0; MEM_W(0x84, ctx->r5) = ctx->r6; MEM_W(0x88, ctx->r5) = ctx->r7; MEM_W(0x8C, ctx->r5) = MEM_W(0x10, ctx->r29); spidey_submit_gfx_task(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_800c1924"
+before_vram = 0x800C1924
+text = "return;"
+
+[[patches.hook]]
+func = "FUN_800c1f98"
+before_vram = 0x800C1F98
+text = "spidey_submit_audio_task(rdram, ctx); return;"
 
 [[patches.hook]]
 func = "FUN_800ce3b0"
@@ -52,128 +78,54 @@ text = "spidey_hook_pi_read(rdram, ctx); return;"
 [[patches.hook]]
 func = "FUN_800d7e18"
 before_vram = 0x800D7E18
-text = "spidey_hook_pi_async_read(rdram, ctx); return;"
+text = "spidey_hook_pi_async_read(rdram, ctx); { uint32_t _mq = (uint32_t)MEM_W(0x10, ctx->r29); if (_mq >= 0x80000000u && _mq < 0x80800000u) { recomp_context _mc = *ctx; _mc.r4 = S32(_mq); _mc.r5 = MEM_W(0x14, ctx->r29); _mc.r6 = 0; osSendMesg_recomp(rdram, &_mc); } } return;"
 
 [[patches.hook]]
-func = "FUN_800c6e2c"
-before_vram = 0x800C6E2C
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800c6948"
-before_vram = 0x800C6948
-text = "ctx->r2 = 0; return;"
-
-[[patches.hook]]
-func = "FUN_800c0238"
-before_vram = 0x800C0238
-text = "ctx->r2 = 0; return;"
-
-[[patches.hook]]
-func = "FUN_8007c0d0"
-before_vram = 0x8007C0D0
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800796c8"
-before_vram = 0x800796C8
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800311ec"
-before_vram = 0x800311EC
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_8003104c"
-before_vram = 0x8003104C
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_80030fb0"
-before_vram = 0x80030FB0
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800da004"
-before_vram = 0x800DA004
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800da130"
-before_vram = 0x800DA130
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800cea78"
-before_vram = 0x800CEA78
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800ce918"
-before_vram = 0x800CE918
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800bb0c0"
-before_vram = 0x800BB0C0
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800bb10c"
-before_vram = 0x800BB10C
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800bc050"
-before_vram = 0x800BC050
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800d6dd8"
-before_vram = 0x800D6DD8
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_8002e8bc"
-before_vram = 0x8002E8BC
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800594b4"
-before_vram = 0x800594B4
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800bad30"
-before_vram = 0x800BAD30
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800bad80"
-before_vram = 0x800BAD80
-text = "ctx->r2 = 0; return;"
-
-[[patches.hook]]
-func = "FUN_800290c0"
-before_vram = 0x800290C0
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_800b54f0"
-before_vram = 0x800B54F0
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_80046e10"
-before_vram = 0x80046E10
-text = "return;"
-
-[[patches.hook]]
-func = "FUN_80000400"
+func = "recomp_entrypoint"
 before_vram = 0x80000400
-text = "spidey_dump_decompressed_code(rdram, ctx); FUN_800c15fc(rdram, ctx); return;"
+text = "FUN_800c15fc(rdram, ctx); return;"
+
 [[patches.hook]]
 func = "FUN_800d6b44"
 before_vram = 0x800D6B44
-text = "spidey_hook_tex_load(rdram, ctx); return;"
+text = "if (!g_in_native_tex_load) { spidey_hook_tex_load(rdram, ctx); return; }"
+
+[[patches.hook]]
+func = "FUN_80011ad0"
+before_vram = 0x80011AD0
+text = "ctx->r2 = 0; return;"
+
+[[patches.hook]]
+func = "FUN_80007500"
+before_vram = 0x80007500
+text = "osContStartQuery_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_80007584"
+before_vram = 0x80007584
+text = "osContGetQuery_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_80007720"
+before_vram = 0x80007720
+text = "osContInit_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_80008060"
+before_vram = 0x80008060
+text = "if ((uint32_t)ctx->r5 >= 0x80000000u) MEM_B(0, ctx->r5) = 0; ctx->r2 = 0; return;"
+
+[[patches.hook]]
+func = "FUN_800083d0"
+before_vram = 0x800083D0
+text = "osPfsInitPak_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000abf0"
+before_vram = 0x8000ABF0
+text = "osMotorInit_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_8000be90"
+before_vram = 0x8000BE90
+text = "osContStartReadData_recomp(rdram, ctx); return;"
