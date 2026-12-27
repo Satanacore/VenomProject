@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.3.0)
+VenomProject - Spider-Man (2000) HD Recomp (v0.3.1)
 =====================================================
 
 REQUIREMENTS
@@ -30,26 +30,25 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.3.0). Keep backups of your saves.
-- What's new in v0.3.0:
-  * Fixed RT64 Fullscreen / In-Game [F2] Display Freeze Deadlock: switching to
-    Borderless Fullscreen (or pressing F11) while [F2] is open, or toggling HD
-    Remaster Enhancements / MSAA / Resolution Scale / FSR4 / Ray-Tracing in
-    fullscreen no longer freezes the displayed frame. Added safe active-bank
-    synchronization between RT64's PresentQueue and WorkloadQueue plus <=3x FSR
-    upscale clamping on 4K displays at Auto resolution scale.
-  * Fixed Controller Pak Save Persistence & Instant CONTINUE After Restart /
-    Crash: automatically reloads the most recently saved Spider-Man Controller
-    Pak slot (config\saves\spidey_mempak.sav + spidey_mempak.last) at startup
-    so "CONTINUE" is immediately ready after relaunching, plus Launcher reload
-    of spidey_settings.json after exiting the game.
-  * Verified Scorpion Boss Fight (Level 4 — "Spidey vs. Scorpion" / l2a2_t) and
-    progression into "Police Chopper Chase" (l3a1_t) in edge-to-edge 16:9 HD at
-    180 FPS with active audio.
-  * Includes all prior v0.2.x updates: True edge-to-edge 16:9 Widescreen Mode
-    with synced Launcher & [F2] toggles, Level 3 ("Hostage Situation") switch
-    table fix, FPS-decoupled WASAPI / SDL2 audio, Virtual N64 Controller Pak,
-    instant Alt+F4 exit, clean legal screen, and 5-tab ROM Setup launcher.
+- This is a work-in-progress fan recompilation (v0.3.1). Keep backups of your saves.
+- What's new in v0.3.1:
+  * Built-In One-Click Auto-Updater in SpideyLauncher (Windows & Linux):
+    - Automatically checks GitHub Releases on startup (toggleable) and keeps a
+      persistent status bar pinned at the top of the launcher showing
+      "Your launcher and game version are current" when up to date, or
+      expanding into a glowing "UPDATE AVAILABLE" banner with a scrollable
+      Release Notes viewer, live download progress bar, and one-click
+      "UPDATE NOW" button whenever a newer release ships.
+    - Verifies every update with built-in SHA-256 checksum validation before
+      installing (Windows silent in-place Inno Setup update + auto-relaunch;
+      Linux atomic AppImage swap + relaunch), leaving your ROM, saves,
+      settings, and HD texture packs completely untouched.
+  * Includes all v0.3.0 & v0.2.x updates: RT64 Fullscreen / [F2] display freeze
+    deadlock fix, <=3x FSR upscale clamping on 4K displays, Controller Pak
+    auto-load for instant CONTINUE after restart/crash, Scorpion Boss (l2a2_t)
+    & Police Chopper Chase (l3a1_t) verified, True 16:9 Widescreen Expand,
+    Level 3 transition fix, FPS-decoupled WASAPI / SDL2 audio, instant Alt+F4
+    exit, and streamlined 5-tab ROM Setup launcher.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject

@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.3.0)
+## Download & Install (v0.3.1)
 
 Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
@@ -27,12 +27,12 @@ Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v0.3.0
+### What's New in v0.3.1
 
-* **Fixed Fullscreen & In-Game `[F2]` Display Freeze Deadlock:** Eliminated the RT64 `WorkloadQueue` ↔ `PresentQueue` deadlock triggered when toggling Borderless Fullscreen (`F11` / checkbox) or changing graphics settings (HD Remaster Enhancements, MSAA, Resolution Scale, FSR 4.1.2, Ray-Tracing) while in fullscreen or with `[F2]` open. Also clamped FSR upscale targets to `<= 3×` internal render resolution so 4K monitors at `Auto` scale stay rock-solid, and made `SpideyLauncher` reload `spidey_settings.json` on game exit so `[F2]` changes persist cleanly.
-* **Fixed Virtual Controller Pak Save Persistence & Instant `CONTINUE`:** Automatically restores the most recently saved/loaded Spider-Man Controller Pak campaign note (`config/saves/spidey_mempak.sav` + `spidey_mempak.last`) on startup, ensuring **CONTINUE** immediately resumes your saved progress even after restarting or recovering from a crash, alongside wildcard `osPfsFindFile` matching fixes.
-* **Scorpion Boss Fight (`l2a2_t`) & Post-Scorpion (`l3a1_t`) Verified:** Verified full campaign progression through the **Spidey vs. Scorpion!** encounter and onward into **Police Chopper Chase** in edge-to-edge 16:9 HD at 180 FPS with active audio.
-* **Prior v0.2.x Fixes Included:** True edge-to-edge 16:9 Widescreen Mode with synced Launcher & `[F2]` toggles, Level 3 (*Hostage Situation*) progression fix (`FUN_80045cd0` 34-case switch table), Level 1 rooftop/world geometry fix, FPS-decoupled WASAPI & SDL2 audio, instant `Alt+F4` exit, clean legal screen, and streamlined 5-tab ROM Setup launcher.
+* **Built-In One-Click Auto-Updater in `SpideyLauncher` (Windows & Linux):**
+  * Checks GitHub Releases automatically on startup (configurable in **HOTKEYS & BG** with a manual **CHECK FOR UPDATES** button) and keeps a clean status bar pinned at the top of the launcher showing **`Your launcher and game version are current`** when up to date.
+  * When a newer release is published, the bar expands into a glowing **`UPDATE AVAILABLE`** banner with a **`RELEASE NOTES`** viewer, live MB/percentage **progress bar**, built-in **SHA-256 checksum verification**, and one-click **`UPDATE NOW`** installation & automatic relaunch — keeping your ROM, saves, settings, and HD texture packs completely untouched.
+* **Includes All v0.3.0 & v0.2.x Fixes:** Fixed RT64 Fullscreen / `[F2]` display freeze deadlock + `<= 3×` FSR clamping, automatic Controller Pak save restoration for instant **CONTINUE**, Scorpion Boss (`l2a2_t`) & Police Chopper Chase (`l3a1_t`) verified at 180 FPS, true edge-to-edge 16:9 Widescreen Mode with synced Launcher & `[F2]` toggles, Level 3 transition fix, FPS-decoupled WASAPI & SDL2 audio, and instant `Alt+F4` exit.
 
 Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 
