@@ -120,6 +120,7 @@ add_executable(SpideyLauncher
     src/launcher.cpp
     src/spidey_input.cpp
     src/spidey_bug_logger.cpp
+    src/spidey_updater.cpp
     "${IMGUI_DIR}/imgui.cpp"
     "${IMGUI_DIR}/imgui_draw.cpp"
     "${IMGUI_DIR}/imgui_tables.cpp"
@@ -146,6 +147,7 @@ if(WIN32)
         ole32
         uuid
         shell32
+        winhttp
         dbghelp
         psapi
         "${SDL2_ROOT}/lib/x64/SDL2.lib"
