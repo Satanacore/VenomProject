@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.2.5)
+VenomProject - Spider-Man (2000) HD Recomp (v0.2.6)
 =====================================================
 
 REQUIREMENTS
@@ -30,15 +30,19 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.2.5). Keep backups of your saves.
-- What's new in v0.2.5: Fixed Level 2 -> Level 3 ("Hostage Situation" / Bank
-  Interior) transition crash by restoring all 34 cases of FUN_80045cd0's
-  between-level story/cutscene jump table (fixing later level transitions too).
-  Includes Level 1 rooftop/world geometry fix, FPS-decoupled Windows WASAPI
-  audio via hardware AI FIFO pacing + lock-free Studio DSP with Bluetooth
-  A2DP/HFP failover & hot-swap, Virtual N64 Controller Pak saving & loading
-  (config\saves\spidey_mempak.sav), instant Alt+F4 exit, clean legal screen,
-  F2 menu stability fix, and streamlined 5-tab ROM Setup launcher.
+- This is a work-in-progress fan recompilation (v0.2.6). Keep backups of your saves.
+- What's new in v0.2.6: Fixed true edge-to-edge 16:9 Widescreen Expand across
+  all 3D gameplay and cutscenes (eliminating the 4:3 pillarbox caused by the
+  N64 game's 8px CRT safe-area scissor/viewport margin while keeping 2D menus,
+  comics, and HUD icons unstretched) and added synced 16:9 Widescreen toggles
+  to both SpideyLauncher and the in-game [F2] menu.
+  Includes v0.2.5 Level 2 -> Level 3 ("Hostage Situation" / Bank Interior)
+  transition fix (34-case FUN_80045cd0 switch table), Level 1 rooftop/world
+  geometry fix, FPS-decoupled Windows WASAPI audio via hardware AI FIFO pacing
+  + lock-free Studio DSP with Bluetooth A2DP/HFP failover & hot-swap, Virtual
+  N64 Controller Pak saving & loading (config\saves\spidey_mempak.sav),
+  instant Alt+F4 exit, clean legal screen, F2 menu stability fix, and
+  streamlined 5-tab ROM Setup launcher.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
