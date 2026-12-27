@@ -177,6 +177,7 @@ static void sync_rt64_structs(
     userConfig.aspectRatio = (s.aspect_mode == 0)
         ? RT64::UserConfiguration::AspectRatio::Original
         : RT64::UserConfiguration::AspectRatio::Expand;
+    userConfig.extAspectRatio = userConfig.aspectRatio;
 
     // Internal resolution (1x..16x relative to N64 240p native; Spider-Man uses 640x480 Hi-Res base so 16x = true 8K 5120x3840 / 6826x3840 Wide!)
     // At 12x-16x, enable 2x box downsampling + auto-cap MSAA to stay VRAM-safe while feeding crisp supersampled detail into AMD FSR 1.0.
@@ -647,10 +648,14 @@ void spidey_menu_draw(
                 }
 
                 bool wide_on = (g_settings.aspect_mode == 1);
-                if (ImGui::Checkbox("16:9 Widescreen Expand", &wide_on)) {
+                if (ImGui::Checkbox("16:9 Widescreen Mode (True Expand)", &wide_on)) {
                     g_settings.aspect_mode = wide_on ? 1 : 0;
                     sync_rt64_structs(g_settings, userConfig, enhancementConfig);
+                    if (app && app->sharedQueueResources) {
+                        app->sharedQueueResources->screenTransitionClearFrames.store(6);
+                    }
                     resConfigChanged = true; dirty = true;
+                    set_banner(wide_on ? "16:9 Widescreen Mode ON (True 3D Expand)" : "4:3 Original N64 Mode ON");
                 }
 
                 bool msaa_on = (g_settings.msaa_mode > 0);
@@ -811,11 +816,22 @@ void spidey_menu_draw(
             }
 
             ImGui::Spacing();
-            const char* aspect_items[] = { "4:3 Original N64", "16:9 Widescreen Expand (Recommended)" };
-            if (ImGui::Combo("Aspect Ratio", &g_settings.aspect_mode, aspect_items, 2)) {
-                sync_rt64_structs(g_settings, userConfig, enhancementConfig);
-                resConfigChanged = true;
-                dirty = true;
+            {
+                bool wide_on = (g_settings.aspect_mode == 1);
+                if (ImGui::Checkbox("16:9 Widescreen Mode (True Expand)", &wide_on)) {
+                    g_settings.aspect_mode = wide_on ? 1 : 0;
+                    sync_rt64_structs(g_settings, userConfig, enhancementConfig);
+                    if (app && app->sharedQueueResources) {
+                        app->sharedQueueResources->screenTransitionClearFrames.store(6);
+                    }
+                    resConfigChanged = true;
+                    dirty = true;
+                    set_banner(wide_on ? "16:9 Widescreen Mode ON (True 3D Expand)" : "4:3 Original N64 Mode ON");
+                }
+                ImGui::SameLine();
+                ImGui::TextColored(
+                    wide_on ? ImVec4(0.42f, 0.94f, 0.58f, 1.0f) : ImVec4(0.75f, 0.78f, 0.86f, 1.0f),
+                    "(%s)", wide_on ? "16:9 Widescreen" : "4:3 Original N64");
             }
 
             // 1x..16x Internal Resolution Upscaler (with Auto + quick buttons up to 16x 8K + AMD FSR 1.0)

@@ -1202,9 +1202,17 @@ static void draw_page_graphics() {
 
     ImGui::Separator();
     if (ImGui::Checkbox("Borderless Fullscreen (F11 / Alt+Enter)", &g_gs.fullscreen)) dirty = true;
-    const char* aspect_items[] = { "4:3 Original N64", "16:9 Widescreen Expand" };
-    ImGui::SetNextItemWidth(combo_w);
-    if (ImGui::Combo("Aspect Ratio", &g_gs.aspect_mode, aspect_items, 2)) dirty = true;
+    {
+        bool wide_on = (g_gs.aspect_mode == 1);
+        if (ImGui::Checkbox("16:9 Widescreen Mode (True Expand)", &wide_on)) {
+            g_gs.aspect_mode = wide_on ? 1 : 0;
+            dirty = true;
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(
+            wide_on ? ImVec4(0.40f, 0.94f, 0.56f, 1.0f) : ImVec4(0.68f, 0.73f, 0.82f, 1.0f),
+            "(%s)", wide_on ? "16:9" : "4:3");
+    }
 
     const char* fg_items[] = {
         "Off - Native 30 FPS", "60 FPS (2x Interp)", "120 FPS (4x Interp)",
@@ -1932,10 +1940,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         const float play_w    = 256.0f;
         const float play_h    = 52.0f;
         const float play_x    = io.DisplaySize.x - play_w - 18.0f;
-        const float fs_btn_w  = 172.0f;
-        const float fs_btn_x  = play_x - fs_btn_w - 12.0f;
-        const float log_btn_w = 104.0f;
-        const float log_btn_x = fs_btn_x - log_btn_w - 10.0f;
+        const float fs_btn_w  = 156.0f;
+        const float fs_btn_x  = play_x - fs_btn_w - 10.0f;
+        const float ws_btn_w  = 148.0f;
+        const float ws_btn_x  = fs_btn_x - ws_btn_w - 10.0f;
+        const float log_btn_w = 96.0f;
+        const float log_btn_x = ws_btn_x - log_btn_w - 10.0f;
 
         // Left: Authentic Spider-Man Compass + Strictly Clipped Active Pipeline Summary
         draw_spidey_compass(ddl, g_assets, ImVec2(18.0f, dy0 + 19.0f), 82.0f, 44.0f);
@@ -1945,15 +1955,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         std::string scale_short = (g_gs.res_scale <= 0)
             ? "AUTO"
             : (std::to_string(g_gs.res_scale) + "X " + std::to_string(dw) + "X" + std::to_string(dh));
-        const char* up_short[] = { "FSR 1.0", "LANCZOS-2", "LINEAR+CAS", "CRISP", "FSR 4.1.2 ML" };
+        const char* up_short[] = { "FSR 1.0", "LANCZOS-2", "LINEAR+CAS", "CRISP", "FSR 4.1.2" };
         const char* fg_short[] = { "30 FPS", "60 FPS", "120 FPS", "180 FPS", "240 FPS", "AUTO HZ" };
 
         char active_line[160];
-        snprintf(active_line, sizeof(active_line), "PIPELINE:  %s  |  %s  |  %s%s",
+        snprintf(active_line, sizeof(active_line), "%s | %s | %s | %s%s",
             scale_short.c_str(),
+            (g_gs.aspect_mode == 1) ? "16:9" : "4:3",
             up_short[std::clamp(g_gs.screen_upscaler, 0, 4)],
             fg_short[std::clamp(g_gs.frame_gen_mode, 0, 5)],
-            g_gs.ray_tracing ? "  |  RTGI" : "");
+            g_gs.ray_tracing ? " | RTGI" : "");
 
         ddl->PushClipRect(ImVec2(110.0f, dy0 + 8.0f), ImVec2(log_btn_x - 16.0f, dy1 - 8.0f), true);
         ddl->AddText(g_font_body, 12.5f, ImVec2(112.0f, dy0 + 21.0f), IM_COL32(255, 236, 128, 255), active_line);
@@ -1979,7 +1990,21 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             ImGui::SetTooltip("Open %s\nAttach this file when reporting bugs or crashes!", spidey_buglog_get_path());
         }
 
-        // Utility Button 2: Clean FULLSCREEN Toggle Pill
+        // Utility Button 2: Clean 16:9 WIDESCREEN Toggle Pill
+        ImGui::SetCursorPos(ImVec2(ws_btn_x, 22.0f));
+        bool ws_on = (g_gs.aspect_mode == 1);
+        ImGui::PushStyleColor(ImGuiCol_Button, ws_on ? ImVec4(0.14f, 0.34f, 0.62f, 0.96f) : ImVec4(0.10f, 0.14f, 0.24f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ws_on ? ImVec4(0.20f, 0.46f, 0.78f, 1.0f) : ImVec4(0.18f, 0.25f, 0.42f, 1.0f));
+        if (ImGui::Button(ws_on ? "16:9 WIDE: ON" : "4:3 CLASSIC", ImVec2(ws_btn_w, 38.0f))) {
+            g_gs.aspect_mode = ws_on ? 0 : 1;
+            save_game_settings(g_gs.aspect_mode == 1 ? "16:9 Widescreen Mode ON" : "4:3 Original N64 Mode ON");
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Toggle True 16:9 Widescreen Expand vs 4:3 Original N64\n(Also toggleable live in-game via [F2])");
+        }
+
+        // Utility Button 3: Clean FULLSCREEN Toggle Pill
         ImGui::SetCursorPos(ImVec2(fs_btn_x, 22.0f));
         ImGui::PushStyleColor(ImGuiCol_Button, g_gs.fullscreen ? ImVec4(0.13f, 0.42f, 0.24f, 0.96f) : ImVec4(0.10f, 0.14f, 0.24f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, g_gs.fullscreen ? ImVec4(0.17f, 0.54f, 0.30f, 1.0f) : ImVec4(0.18f, 0.25f, 0.42f, 1.0f));
