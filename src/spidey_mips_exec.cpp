@@ -314,6 +314,7 @@ static void spidey_mips_exec_impl(uint8_t* rdram, recomp_context* ctx, uint32_t 
     gpr* r = &ctx->r0;
     fpr* f = &ctx->f0;
     gpr saved_ra = r[31];
+    const uint32_t entry_sp = U32(r[29]);
     r[31] = S32(kReturnSentinel);
     r[0] = 0;
 
@@ -446,11 +447,13 @@ static void spidey_mips_exec_impl(uint8_t* rdram, recomp_context* ctx, uint32_t 
                 r[31] = saved_ra;
                 return;
             }
-            if (recomp_func_t* fn_ptr = spidey_find_static_func((int32_t)target)) {
-                // Tail call into static recompiled C function!
-                r[31] = saved_ra;
-                fn_ptr(rdram, ctx);
-                return;
+            if (U32(r[29]) == entry_sp && target != start_pc) {
+                if (recomp_func_t* fn_ptr = spidey_find_static_func((int32_t)target)) {
+                    // Tail call into static recompiled C function (only when frame is unwound, never on switch jr!)
+                    r[31] = saved_ra;
+                    fn_ptr(rdram, ctx);
+                    return;
+                }
             }
             pc = target;
         } else {
