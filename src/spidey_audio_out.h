@@ -10,6 +10,9 @@ struct SpideyAudioStats {
     uint32_t out_channels = 2;
     uint32_t queued_frames = 0;
     uint32_t total_buffers = 0;
+    uint64_t total_frames_in = 0;
+    uint32_t underruns = 0;
+    uint32_t overflows = 0;
     int      last_peak = 0;
     bool     device_active = false;
 };

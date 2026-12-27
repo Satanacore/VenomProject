@@ -952,13 +952,17 @@ extern "C" void spidey_custom_entrypoint(uint8_t* rdram, recomp_context* ctx) {
                 skB = sq->dbgBudgetSkip.exchange(0);
                 wUsMax = sq->dbgWaitUsMax.exchange(0);
             }
+            static uint64_t p_aud_frames = 0;
             SpideyAudioStats ast = spidey_audio_get_stats();
-            printf("[SpideyPerf] Gfx=%u (+%u) | dtTicks=%d dtSq=%d | Present=%.1f FPS (avg=%.1f max=%.1fms) | WL=%.1f RenGPU=%.1f | skip(P=%u W=%u B=%u wait=%.1fms) | VI=%u->%uHz | Interp Proj=%u/%u Xform=%u/%u (tag=%u/%u) | Aud(t=%u b=%u pk=%d %s@%uHz act=%d)\n",
+            double aud_in_hz = static_cast<double>(ast.total_frames_in - p_aud_frames) * 0.5;
+            p_aud_frames = ast.total_frames_in;
+            printf("[SpideyPerf] Gfx=%u (+%u) | dtTicks=%d dtSq=%d | Present=%.1f FPS (avg=%.1f max=%.1fms) | WL=%.1f RenGPU=%.1f | skip(P=%u W=%u B=%u wait=%.1fms) | VI=%u->%uHz | Interp Proj=%u/%u Xform=%u/%u (tag=%u/%u) | Aud(t=%u b=%u q=%u in=%.0fHz ur=%u ov=%u pk=%d %s@%uHz act=%d)\n",
                 g_spidey_gfx_tasks, g_spidey_gfx_tasks - p_gfx, delta_ticks, delta_sq,
                 p_fps, p_avg, p_max, wl_ms, rgpu_ms, skP, skW, skB, wUsMax / 1000.0, vi_rate, tgt_rate,
                 ist.matched_projs, ist.total_projs, ist.matched_world, ist.total_world,
                 ist.tagged_projs, ist.tagged_world,
-                g_spidey_audio_tasks.load(), ast.total_buffers, ast.last_peak, ast.backend, ast.out_freq, (int)ast.device_active);
+                g_spidey_audio_tasks.load(), ast.total_buffers, ast.queued_frames, aud_in_hz,
+                ast.underruns, ast.overflows, ast.last_peak, ast.backend, ast.out_freq, (int)ast.device_active);
             static uint32_t s_perf_tick = 0;
             static bool s_logged_fsr4_info = false;
             if (!s_logged_fsr4_info) {
