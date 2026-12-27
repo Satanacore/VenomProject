@@ -1,0 +1,70 @@
+; VenomProject - Spider-Man (2000) HD Recomp
+; Inno Setup 6 script. Builds ..\dist\VenomProject_Setup_v0.1.0.exe
+; Run from this folder:  ISCC.exe VenomProject.iss
+
+#define MyAppName "VenomProject - Spider-Man (2000) HD Recomp"
+#define MyAppVersion "0.1.0"
+#define MyAppPublisher "VenomProject"
+#define MyAppURL "https://github.com/Satanacore/VenomProject"
+#define MyAppExeName "SpideyLauncher.exe"
+#define MyAppId "{{B6E3C1F2-7D4A-4F5B-9C2E-1A6D8F0E5B21}"
+
+[Setup]
+AppId={#MyAppId}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={autopf}\VenomProject
+DefaultGroupName=VenomProject
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename=VenomProject_Setup_v{#MyAppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupLogging=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\build\Release\SpideyLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\SpideyHDRecomp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\SDL2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\dxcompiler.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\dxil.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\amd_fidelityfx_loader_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\amd_fidelityfx_upscaler_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\amd_fidelityfx_loader_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\Release\amd_fidelityfx_upscaler_vk.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\decompressed_rdram.bin"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\launcher_bg.jpg"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\game_ui\*"; DestDir: "{app}\assets\game_ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\config\mods.json"; DestDir: "{app}\config"; Flags: ignoreversion
+Source: "README_Install.txt"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
+
+[Dirs]
+Name: "{app}\textures\packs"
+Name: "{app}\config\mods"
+Name: "{app}\config\mod_config"
+Name: "{app}\config\saves"
+
+[Icons]
+Name: "{group}\Spidey Launcher"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Spider-Man HD"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,Spidey Launcher}"; Flags: nowait postinstall skipifsilent
