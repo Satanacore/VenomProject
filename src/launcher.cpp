@@ -126,8 +126,7 @@ enum NavTab : int {
     TAB_GRAPHICS = 1,
     TAB_CONTROLLER = 2,
     TAB_ROM = 3,
-    TAB_BUILD = 4,
-    TAB_HOTKEYS = 5
+    TAB_HOTKEYS = 4
 };
 
 static GameSettings g_gs;
@@ -459,12 +458,7 @@ static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std
 static void launch_game_now(bool force_copy_rom = false) {
     save_game_settings();
     if (!safe_exists(kGameExe)) {
-        if (kDevBuild) {
-            show_toast("Executable missing - click Rebuild in Build Studio!", 4.0f);
-            g_active_tab = TAB_BUILD;
-        } else {
-            show_toast("SpideyHDRecomp.exe is missing - please reinstall VenomProject", 4.5f);
-        }
+        show_toast("SpideyHDRecomp.exe is missing - please reinstall VenomProject", 4.5f);
         return;
     }
     // The game reads Spider-Man (USA).z64 from the root folder. If it is not
@@ -551,121 +545,6 @@ static int run_command_logged(const std::string& cmd) {
         if (!s.empty()) add_log(s);
     }
     return _pclose(pipe);
-}
-
-static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_launch) {
-    if (!kDevBuild) {
-        add_log("[ERROR] Build/recompile tools are only available in the source checkout. This installed release already includes the prebuilt game executable.");
-        show_toast("This release includes the prebuilt game executable", 3.5f);
-        return;
-    }
-    if (run_compile) {
-        if (g_bcfg.build_dir.empty()) {
-            add_log("[ERROR] No build folder selected. Click \"Select Build Folder...\" and choose where CMake should build the project.");
-            show_toast("Select a build folder first", 3.5f);
-            g_active_tab = TAB_BUILD;
-            return;
-        }
-        // An unconfigured folder is fine as long as this is a source checkout:
-        // the pipeline configures CMake into it before building. Without the
-        // source tree (e.g. installed copy) we can only build from an already
-        // configured CMake build directory.
-        if (!spidey_is_cmake_build_dir(g_bcfg.build_dir) && !safe_exists(fs::path(kProjectRoot) / "CMakeLists.txt")) {
-            add_log("[ERROR] Build folder is not a configured CMake build directory (CMakeCache.txt missing): " + g_bcfg.build_dir);
-            add_log("[HINT] Rebuilding requires the VenomProject source tree (CMakeLists.txt, src/ and sibling rt64/N64ModernRuntime/N64Recomp-src checkouts).");
-            show_toast("Build folder needs a configured CMake build", 4.0f);
-            g_active_tab = TAB_BUILD;
-            return;
-        }
-    }
-    if (run_recomp && (g_bcfg.n64recomp_exe.empty() || !safe_exists(g_bcfg.n64recomp_exe))) {
-        add_log("[ERROR] N64Recomp.exe not found. Select a valid N64Recomp executable before recompiling.");
-        show_toast("N64Recomp.exe not found", 3.5f);
-        g_active_tab = TAB_BUILD;
-        return;
-    }
-    if (g_busy.exchange(true)) return;
-    save_build_cfg();
-    save_game_settings();
-    std::thread([run_recomp, run_compile, auto_launch]() {
-        g_progress = 0.08f;
-        std::string title;
-        fs::path dst_rom = kGameRomDst;
-        if (!normalize_and_copy_rom(g_bcfg.rom_path, dst_rom, title)) {
-            add_log("[ERROR] Could not read ROM file: " + g_bcfg.rom_path);
-            g_status = "ROM Error";
-            g_busy = false;
-            return;
-        }
-        add_log("[OK] Verified ROM Header: \"" + title + "\" -> Spider-Man (USA).z64");
-        g_progress = 0.25f;
-
-        if (run_recomp) {
-            g_status = "Recompiling ROM (N64Recomp)...";
-            const std::string auto_map_py = spidey_path("auto_map_symbols.py");
-            const std::string mapped_syms = spidey_path("spidey_syms_mapped.txt");
-            const std::string toml_path   = spidey_path("spidey_launcher.toml");
-            run_command_logged("python \"" + auto_map_py + "\" \"" + g_bcfg.symbols_path + "\" \"" + mapped_syms + "\"");
-            std::ofstream toml(toml_path);
-            toml << "[input]\n"
-                 << "entrypoint = 0x80000400\n"
-                 << "rom_file_path = \"" << spidey_normalize_slashes(kGameRomDst) << "\"\n"
-                 << "symbols_file_path = \"" << spidey_normalize_slashes(mapped_syms) << "\"\n"
-                 << "output_func_path = \"" << g_bcfg.recompiled_funcs_dir << "\"\n"
-                 << "uses_mips3_float_mode = false\n"
-                 << "single_file_output = false\n\n"
-                 << "[patches]\n"
-                 << "stubs = [\"FUN_80002a74\", \"FUN_80002d30\", \"FUN_80003690\", \"FUN_800074f0\", \"FUN_80008050\"]\n\n"
-                 << "[[patches.hook]]\n"
-                 << "func = \"neversoft_pi_rom_read\"\n"
-                 << "before_vram = 0x80000AB4\n"
-                 << "text = \"spidey_pi_rom_read_impl(rdram, ctx); return;\"\n";
-            toml.close();
-            if (fs::exists(g_bcfg.recompiled_funcs_dir)) {
-                for (auto& p : fs::directory_iterator(g_bcfg.recompiled_funcs_dir)) {
-                    if (p.path().extension() == ".c") fs::remove(p.path());
-                }
-            }
-            int rc = run_command_logged("\"" + g_bcfg.n64recomp_exe + "\" \"" + toml_path + "\"");
-            add_log(rc == 0 ? "[OK] N64Recomp completed successfully." : "[WARN] N64Recomp exited with code " + std::to_string(rc));
-        }
-        g_progress = 0.55f;
-
-        if (run_compile) {
-            if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
-                g_status = "Configuring CMake build folder...";
-                std::error_code ec;
-                fs::create_directories(g_bcfg.build_dir, ec);
-                add_log("[RUN] Build folder is not configured yet - running CMake configure...");
-                int cc = run_command_logged("cmake -S \"" + kProjectRoot + "\" -B \"" + g_bcfg.build_dir + "\"");
-                if (cc != 0) {
-                    add_log("[ERROR] CMake configure failed with code " + std::to_string(cc) + ".");
-                    g_status = "Configure Failed";
-                    g_busy = false;
-                    return;
-                }
-                add_log("[OK] CMake configured build folder: " + g_bcfg.build_dir);
-            }
-            g_status = "Building SpideyHDRecomp Release + RT64...";
-            int bc = run_command_logged("cmake --build \"" + g_bcfg.build_dir + "\" --target SpideyHDRecomp --config Release -- /m");
-            if (bc != 0) {
-                add_log("[ERROR] Build failed with code " + std::to_string(bc));
-                g_status = "Build Failed";
-                g_busy = false;
-                return;
-            }
-            add_log("[OK] SpideyHDRecomp.exe compiled cleanly.");
-        }
-
-        g_progress = 1.0f;
-        g_status = "Ready to Play";
-        refresh_environment_status();
-        g_busy = false;
-
-        if (auto_launch) {
-            launch_game_now();
-        }
-    }).detach();
 }
 
 // =============================================================================
@@ -1672,154 +1551,6 @@ static void draw_page_rom_setup() {
     if (launch_now) launch_game_now(true);
 }
 
-static void draw_page_build() {
-    float avail_w = ImGui::GetContentRegionAvail().x;
-    if (!kDevBuild) {
-        draw_page_rom_setup();
-        return;
-    }
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("CardBuildPaths", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
-    {
-        ImVec2 c0 = ImGui::GetWindowPos();
-        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 268.0f),
-            IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
-            IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(230, 42, 54, 220));
-    }
-    ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
-    ImGui::BeginGroup();
-    if (g_assets.icon_armor.valid()) { ImGui::Image(g_assets.icon_armor.id(), ImVec2(24, 26)); ImGui::SameLine(0, 8); }
-    if (g_font_h2) ImGui::PushFont(g_font_h2);
-    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.35f, 1.0f), "RECOMPILATION & BUILD PATHS");
-    if (g_font_h2) ImGui::PopFont();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
-    ImGui::TextDisabled("Target N64 ROM (.z64 / .v64 / .n64)");
-    ImGui::SetNextItemWidth(avail_w - 205.0f);
-    if (ImGui::InputText("##rom", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
-    ImGui::SameLine();
-    if (ImGui::Button("Select ROM...", ImVec2(155.0f, 0.0f))) {
-        nfdu8char_t* outPath = nullptr;
-        nfdu8filteritem_t filters[1] = { { "N64 ROMs", "z64,v64,n64" } };
-        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
-            g_bcfg.rom_path = outPath;
-            NFD_FreePathU8(outPath);
-            save_build_cfg();
-            refresh_environment_status();
-            add_log("[OK] Selected ROM: " + g_bcfg.rom_path);
-            show_toast("ROM path updated");
-        }
-    }
-
-    char sym_buf[512]; strncpy_s(sym_buf, g_bcfg.symbols_path.c_str(), sizeof(sym_buf) - 1);
-    ImGui::TextDisabled("Symbol Map (.txt / .syms)");
-    ImGui::SetNextItemWidth(avail_w - 205.0f);
-    if (ImGui::InputText("##sym", sym_buf, sizeof(sym_buf))) { g_bcfg.symbols_path = sym_buf; save_build_cfg(); }
-    ImGui::SameLine();
-    if (ImGui::Button("Select Symbols...", ImVec2(155.0f, 0.0f))) {
-        nfdu8char_t* outPath = nullptr;
-        nfdu8filteritem_t filters[1] = { { "Symbol Files", "txt,syms" } };
-        if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) == NFD_OKAY) {
-            g_bcfg.symbols_path = outPath;
-            NFD_FreePathU8(outPath);
-            save_build_cfg();
-            add_log("[OK] Selected Symbols: " + g_bcfg.symbols_path);
-            show_toast("Symbols path updated");
-        }
-    }
-
-    char build_buf[512]; strncpy_s(build_buf, g_bcfg.build_dir.c_str(), sizeof(build_buf) - 1);
-    if (g_bcfg.build_dir.empty()) {
-        ImGui::TextDisabled("Build Folder (where CMake configures & builds - none selected)");
-    } else if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
-        if (safe_exists(fs::path(kProjectRoot) / "CMakeLists.txt")) {
-            ImGui::TextDisabled("Build Folder (new/empty folder - will be configured automatically on rebuild)");
-        } else {
-            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Build Folder (missing CMakeCache.txt - pick a configured build folder)");
-        }
-    } else {
-        ImGui::TextDisabled("Build Folder (configured CMake build directory)");
-    }
-    ImGui::SetNextItemWidth(avail_w - 205.0f);
-    if (ImGui::InputTextWithHint("##builddir", "Choose the folder where CMake configured the project...", build_buf, sizeof(build_buf))) {
-        g_bcfg.build_dir = build_buf; save_build_cfg();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Select Build Folder...", ImVec2(155.0f, 0.0f))) {
-        nfdu8char_t* outPath = nullptr;
-        const nfdu8char_t* defPath = g_bcfg.build_dir.empty() ? nullptr : g_bcfg.build_dir.c_str();
-        if (NFD_PickFolderU8(&outPath, defPath) == NFD_OKAY) {
-            g_bcfg.build_dir = outPath;
-            NFD_FreePathU8(outPath);
-            save_build_cfg();
-            add_log("[OK] Selected Build Folder: " + g_bcfg.build_dir);
-            show_toast("Build folder updated");
-        }
-    }
-    ImGui::EndGroup();
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-
-    ImGui::Spacing();
-
-    ImGui::BeginDisabled(g_busy.load());
-    float bw = (avail_w - 20.0f) / 3.0f;
-    if (ImGui::Button("Decompile & Recompile All", ImVec2(bw, 40.0f))) start_build_pipeline(true, true, false);
-    ImGui::SameLine();
-    if (ImGui::Button("Rebuild HD Executable Only", ImVec2(bw, 40.0f))) start_build_pipeline(false, true, false);
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.54f, 0.28f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.68f, 0.36f, 1.0f));
-    if (ImGui::Button("Rebuild & Play Game", ImVec2(bw, 40.0f))) start_build_pipeline(false, true, true);
-    ImGui::PopStyleColor(2);
-    ImGui::EndDisabled();
-
-    ImGui::Spacing();
-    ImGui::ProgressBar(g_progress.load(), ImVec2(-1, 22.0f), g_status.c_str());
-    ImGui::Spacing();
-
-    ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1.0f), "Build & Recompilation Terminal");
-    ImGui::SameLine(avail_w - 165.0f);
-    if (ImGui::SmallButton("Copy Log")) {
-        std::lock_guard<std::mutex> lk(g_log_mtx);
-        std::string all;
-        for (const auto& l : g_logs) all += l + "\n";
-        ImGui::SetClipboardText(all.c_str());
-        show_toast("Copied build log to clipboard");
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Clear")) {
-        std::lock_guard<std::mutex> lk(g_log_mtx);
-        g_logs.clear();
-    }
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.04f, 0.07f, 0.96f));
-    ImGui::BeginChild("BuildTerm", ImVec2(avail_w, ImGui::GetContentRegionAvail().y - 4.0f), true);
-    if (g_font_mono) ImGui::PushFont(g_font_mono);
-    {
-        std::lock_guard<std::mutex> lk(g_log_mtx);
-        for (const auto& l : g_logs) {
-            ImVec4 col(0.78f, 0.86f, 0.96f, 1.0f);
-            if (l.find("[OK]") != std::string::npos)         col = ImVec4(0.35f, 0.95f, 0.55f, 1.0f);
-            else if (l.find("[ERROR]") != std::string::npos) col = ImVec4(1.00f, 0.36f, 0.36f, 1.0f);
-            else if (l.find("[WARN]") != std::string::npos)  col = ImVec4(1.00f, 0.78f, 0.32f, 1.0f);
-            else if (l.find("[RUN]") != std::string::npos || l.find("[LAUNCH]") != std::string::npos)
-                col = ImVec4(0.45f, 0.85f, 1.00f, 1.0f);
-            ImGui::TextColored(col, "%s", l.c_str());
-        }
-        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20.0f && !g_logs.empty()) {
-            ImGui::SetScrollHereY(1.0f);
-        }
-    }
-    if (g_font_mono) ImGui::PopFont();
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-}
-
 static void draw_page_hotkeys() {
     float avail_w = ImGui::GetContentRegionAvail().x;
     float half_w = (avail_w - 14.0f) * 0.5f;
@@ -1962,7 +1693,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
 
     if (lpCmdLine) {
         const char* p = std::strstr(lpCmdLine, "--page=");
-        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 5);
+        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
     }
 
     SDL_SetMainReady();
@@ -2096,16 +1827,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         ImGui::SetCursorPos(ImVec2(14.0f, 122.0f));
 
         struct NavItem { int tab; const char* label; const char* sub; const SpideySprite* icon; };
-        std::vector<NavItem> navs = {
+        const NavItem navs[] = {
             { TAB_HOME,       "HOME & PLAY",       "PROFILES & STATUS",  &g_assets.spideyhbar },
             { TAB_GRAPHICS,   "FSR 4.1.2 + 16X",   "UPSCALER & RTGI",    &g_assets.icon_2099 },
             { TAB_CONTROLLER, "CONTROLS",          "LIVE TEST & REMAP",  &g_assets.abutton },
             { TAB_ROM,        "ROM SETUP",         "SELECT YOUR ROM",    &g_assets.icon_armor },
+            { TAB_HOTKEYS,    "HOTKEYS & BG",      "PATHS & VENOM BG",   &g_assets.webcart }
         };
-        if (kDevBuild) {
-            navs.push_back({ TAB_BUILD, "BUILD STUDIO", "ROM & CMAKE", &g_assets.icon_universe });
-        }
-        navs.push_back({ TAB_HOTKEYS, "HOTKEYS & BG", "PATHS & VENOM BG", &g_assets.webcart });
         for (const auto& n : navs) {
             bool active = (g_active_tab == n.tab);
             ImVec2 np0 = ImGui::GetCursorScreenPos();
@@ -2176,7 +1904,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             case TAB_GRAPHICS:   draw_page_graphics(); break;
             case TAB_CONTROLLER: draw_page_controller(pad_st); break;
             case TAB_ROM:        draw_page_rom_setup(); break;
-            case TAB_BUILD:      draw_page_build(); break;
             case TAB_HOTKEYS:    draw_page_hotkeys(); break;
         }
         ImGui::End();
