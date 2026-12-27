@@ -56,6 +56,30 @@ static std::string pak_file_path() {
     return spidey_path("config/saves/spidey_mempak.sav");
 }
 
+static std::string pak_last_slot_path() {
+    return spidey_path("config/saves/spidey_mempak.last");
+}
+
+static int32_t read_last_slot_file() {
+    std::ifstream in(pak_last_slot_path());
+    int32_t slot = -1;
+    if (in.is_open() && (in >> slot)) {
+        if (slot >= 0 && slot < kMaxFiles) return slot;
+    }
+    return -1;
+}
+
+static void write_last_slot_file(int32_t slot) {
+    try {
+        std::filesystem::path p(pak_last_slot_path());
+        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+    } catch (...) {}
+    std::ofstream out(pak_last_slot_path(), std::ios::trunc);
+    if (out.is_open()) {
+        out << slot << "\n";
+    }
+}
+
 static bool valid_rdram_ptr(uint32_t addr) {
     uint32_t phys = addr & 0x1FFFFFFFu;
     return (addr >= 0x80000000u && addr < 0x80800000u && phys < 0x00800000u);
@@ -102,15 +126,17 @@ static int32_t find_note_locked(
     uint16_t company_code,
     uint32_t game_code,
     const std::array<uint8_t, 16>& game_name,
-    const std::array<uint8_t, 4>& ext_name
+    const std::array<uint8_t, 4>& ext_name,
+    bool match_game_name = true,
+    bool match_ext_name = true
 ) {
     for (int32_t i = 0; i < kMaxFiles; ++i) {
         const auto& n = g_notes[i];
         if (!n.used) continue;
         if (n.company_code == company_code &&
             n.game_code == game_code &&
-            n.game_name == game_name &&
-            n.ext_name == ext_name) {
+            (!match_game_name || n.game_name == game_name) &&
+            (!match_ext_name  || n.ext_name  == ext_name)) {
             return i;
         }
     }
@@ -392,7 +418,7 @@ extern "C" void spidey_pfs_find_file(uint8_t* rdram, recomp_context* ctx) {
     std::lock_guard<std::mutex> lk(g_pak_mtx);
     load_pak_locked();
 
-    int32_t idx = find_note_locked(company_code, game_code, gn, en);
+    int32_t idx = find_note_locked(company_code, game_code, gn, en, game_name_ptr != 0, ext_name_ptr != 0);
     if (idx < 0) {
         ctx->r2 = kPfsErrInvalid;
         return;
@@ -495,7 +521,7 @@ extern "C" void spidey_pfs_delete_file(uint8_t* rdram, recomp_context* ctx) {
     std::lock_guard<std::mutex> lk(g_pak_mtx);
     load_pak_locked();
 
-    int32_t idx = find_note_locked(company_code, game_code, gn, en);
+    int32_t idx = find_note_locked(company_code, game_code, gn, en, game_name_ptr != 0, ext_name_ptr != 0);
     if (idx < 0) {
         ctx->r2 = kPfsErrInvalid;
         return;
@@ -503,6 +529,9 @@ extern "C" void spidey_pfs_delete_file(uint8_t* rdram, recomp_context* ctx) {
 
     g_notes[idx] = VirtualNote{};
     save_pak_locked();
+    if (read_last_slot_file() == idx) {
+        write_last_slot_file(-1);
+    }
 
     printf("[SpideyMemPak] Deleted save note #%d\n", idx);
     fflush(stdout);
@@ -542,14 +571,18 @@ extern "C" void spidey_pfs_read_write_file(uint8_t* rdram, recomp_context* ctx) 
 
     if (flag == kPfsRead) {
         write_rdram_bytes(rdram, buf_ptr, n.data.data() + uoff, static_cast<uint32_t>(ulen));
+        write_last_slot_file(file_no);
         printf("[SpideyMemPak] READ note #%d (off=%d len=%d bytes)\n", file_no, offset, nbytes);
         fflush(stdout);
+        spidey_buglog_write(SPIDEY_LOG_INFO, "MEMPAK",
+            "READ note #%d (off=%d len=%d bytes)", file_no, offset, nbytes);
         ctx->r2 = kPfsOk;
         return;
     }
     if (flag == kPfsWrite) {
         read_rdram_bytes(rdram, buf_ptr, n.data.data() + uoff, static_cast<uint32_t>(ulen));
         bool saved = save_pak_locked();
+        if (saved) write_last_slot_file(file_no);
         printf("[SpideyMemPak] WRITE note #%d (off=%d len=%d bytes, saved=%d -> %s)\n",
             file_no, offset, nbytes, saved ? 1 : 0, pak_file_path().c_str());
         fflush(stdout);
@@ -569,4 +602,82 @@ extern "C" void spidey_pfs_repair_id(uint8_t* rdram, recomp_context* ctx) {
         return;
     }
     ctx->r2 = kPfsOk;
+}
+
+extern "C" void FUN_8004ce40(uint8_t* rdram, recomp_context* ctx);
+
+extern "C" void spidey_mempak_autoload_latest(uint8_t* rdram, recomp_context* ctx) {
+    if (!rdram || !ctx) return;
+
+    VirtualNote chosen{};
+    int32_t chosen_idx = -1;
+    {
+        std::lock_guard<std::mutex> lk(g_pak_mtx);
+        load_pak_locked();
+
+        auto is_spidey_save = [](const VirtualNote& n) -> bool {
+            return n.used && n.game_code == 0x4E534C45u && n.data.size() >= 0x320u;
+        };
+        auto has_campaign_progress = [](const VirtualNote& n) -> bool {
+            // 0x8C = bContinueAvailable (0x800ECCF4+0x80), 0xC8 = saved level index (0x800ECCF4+0xBC)
+            return n.data[0x8C] != 0 || n.data[0xC8] != 0;
+        };
+
+        int32_t last_slot = read_last_slot_file();
+        if (last_slot >= 0 && last_slot < kMaxFiles && is_spidey_save(g_notes[last_slot])) {
+            chosen_idx = last_slot;
+        }
+        // Fallback: pick highest-index Spider-Man note with active campaign progress, else any Spider-Man note
+        if (chosen_idx < 0) {
+            for (int32_t i = kMaxFiles - 1; i >= 0; --i) {
+                if (is_spidey_save(g_notes[i]) && has_campaign_progress(g_notes[i])) {
+                    chosen_idx = i;
+                    break;
+                }
+            }
+        }
+        if (chosen_idx < 0) {
+            for (int32_t i = kMaxFiles - 1; i >= 0; --i) {
+                if (is_spidey_save(g_notes[i])) {
+                    chosen_idx = i;
+                    break;
+                }
+            }
+        }
+        if (chosen_idx >= 0) {
+            chosen = g_notes[chosen_idx];
+        }
+    }
+
+    if (chosen_idx < 0) return;
+
+    // Exact match to Spider-Man's native save unpacker (L_8003EDC0 in FUN_8003e4c0):
+    //   0x00 -> 0x800E416B (1 byte options/flags)
+    //   0x04 -> 0x800E32AC (4 bytes SFX volume float)
+    //   0x08 -> 0x800E32B0 (4 bytes Music volume float)
+    //   0x0C -> 0x800ECCF4 (0xD0 bytes active campaign progress / CONTINUE state)
+    //   0xDC -> 0x800EC810 (0x242 bytes unlocks / comics / gallery / records)
+    write_rdram_bytes(rdram, 0x800E416Bu, chosen.data.data() + 0x00, 1);
+    write_rdram_bytes(rdram, 0x800E32ACu, chosen.data.data() + 0x04, 4);
+    write_rdram_bytes(rdram, 0x800E32B0u, chosen.data.data() + 0x08, 4);
+    write_rdram_bytes(rdram, 0x800ECCF4u, chosen.data.data() + 0x0C, 0xD0);
+    write_rdram_bytes(rdram, 0x800EC810u, chosen.data.data() + 0xDC, 0x242);
+
+    recomp_context sub = *ctx;
+    FUN_8004ce40(rdram, &sub);
+
+    char lvl[17]{};
+    for (int i = 0; i < 16; ++i) {
+        uint8_t c = chosen.data[0x10 + i];
+        if (c == 0) break;
+        lvl[i] = (c >= 32 && c < 127) ? static_cast<char>(c) : '?';
+    }
+    uint8_t cont_avail = static_cast<uint8_t>(MEM_BU(0x80, static_cast<int32_t>(0x800ECCF4u)));
+    uint8_t prog_idx   = static_cast<uint8_t>(MEM_BU(0xBC, static_cast<int32_t>(0x800ECCF4u)));
+    printf("[SpideyMemPak] Auto-loaded latest save note #%d (level='%s', prog=%u, continue=%u)\n",
+        chosen_idx, lvl[0] ? lvl : "(none)", (unsigned)prog_idx, (unsigned)cont_avail);
+    fflush(stdout);
+    spidey_buglog_write(SPIDEY_LOG_INFO, "MEMPAK",
+        "Auto-loaded latest save note #%d (level='%s', prog=%u, continue=%u)",
+        chosen_idx, lvl[0] ? lvl : "(none)", (unsigned)prog_idx, (unsigned)cont_avail);
 }

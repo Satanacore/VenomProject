@@ -223,6 +223,8 @@ static void add_log(const std::string& line) {
     spidey_buglog_write(lvl, "LAUNCHER", "%s", line.c_str());
 }
 
+static bool load_game_settings();
+
 static bool is_game_running() {
 #ifdef _WIN32
     if (!g_game_proc) return false;
@@ -230,6 +232,9 @@ static bool is_game_running() {
     if (GetExitCodeProcess(g_game_proc, &code) && code == STILL_ACTIVE) return true;
     CloseHandle(g_game_proc);
     g_game_proc = nullptr;
+    // Reload spidey_settings.json so any changes made inside the in-game [F2] menu
+    // are immediately reflected in the Launcher and never overwritten on next Play.
+    load_game_settings();
     spidey_buglog_log_process_exit("SpideyHDRecomp.exe", static_cast<uint32_t>(code));
     if (code != 0) {
         char msg[256];
