@@ -1,5 +1,5 @@
 diff --git a/include/recomp.h b/include/recomp.h
-index 73f3e73..b7edb81 100644
+index 73f3e73..8c6716b 100644
 --- a/include/recomp.h
 +++ b/include/recomp.h
 @@ -1,3 +1,4 @@
@@ -58,7 +58,7 @@ index 73f3e73..b7edb81 100644
  
  #define SD(val, offset, reg) { \
      *(uint32_t*)(rdram + ((((reg) + (offset) + 4)) - 0xFFFFFFFF80000000)) = (uint32_t)((gpr)(val) >> 0); \
-@@ -446,8 +472,19 @@ typedef void (recomp_func_t)(uint8_t* rdram, recomp_context* ctx);
+@@ -446,8 +472,16 @@ typedef void (recomp_func_t)(uint8_t* rdram, recomp_context* ctx);
  typedef void (recomp_func_ext_t)(uint8_t* rdram, recomp_context* ctx, uintptr_t arg);
  
  recomp_func_t* get_function(int32_t vram);
@@ -67,23 +67,49 @@ index 73f3e73..b7edb81 100644
 -#define LOOKUP_FUNC(val) \
 +#ifdef __cplusplus
 +extern "C" uint32_t g_spidey_last_func;
-+#ifdef __cplusplus
 +extern "C" void spidey_record_call(uint32_t addr);
 +#else
-+void spidey_record_call(uint32_t addr);
-+#endif
-+#else
 +extern uint32_t g_spidey_last_func;
++void spidey_record_call(uint32_t addr);
 +#endif
 +#define LOOKUP_FUNC(val) (spidey_record_call((uint32_t)(val))), \
      get_function((int32_t)(val))
  
  extern int32_t* section_addresses;
-@@ -473,3 +510,7 @@ void pause_self(uint8_t *rdram);
+@@ -468,8 +502,36 @@ void recomp_syscall_handler(uint8_t* rdram, recomp_context* ctx, int32_t instruc
+ 
+ void pause_self(uint8_t *rdram);
+ 
++// Spider-Man (2000) N64 libultra & hook declarations for C11 generated units
++void osContStartQuery_recomp(uint8_t* rdram, recomp_context* ctx);
++void osContGetQuery_recomp(uint8_t* rdram, recomp_context* ctx);
++void osContInit_recomp(uint8_t* rdram, recomp_context* ctx);
++void osContStartReadData_recomp(uint8_t* rdram, recomp_context* ctx);
++void osMotorInit_recomp(uint8_t* rdram, recomp_context* ctx);
++void osCreateMesgQueue_recomp(uint8_t* rdram, recomp_context* ctx);
++void osSendMesg_recomp(uint8_t* rdram, recomp_context* ctx);
++void spidey_log_hex(const char* tag, uint32_t val);
++void spidey_hook_cgame_run(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_level_lookup(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_memset(uint8_t* rdram, recomp_context* ctx);
++void spidey_submit_gfx_task(uint8_t* rdram, recomp_context* ctx);
++void spidey_submit_audio_task(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pkr_open(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pkr_stream_open(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pkr_chunk(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pkr_read_sync(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pi_read(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_pi_async_read(uint8_t* rdram, recomp_context* ctx);
++void spidey_hook_tex_load(uint8_t* rdram, recomp_context* ctx);
++
+ #ifdef __cplusplus
+ }
  #endif
  
  #endif
 +
++#include <string.h>
 +#define SPIDEY_NAN_HEAL 1
 +#undef NAN_CHECK
 +#define NAN_CHECK(val) do { uint32_t _nb; memcpy(&_nb, &(val), 4); if ((_nb & 0x7F800000u) == 0x7F800000u) { float _z = 0.0f; memcpy(&(val), &_z, 4); } } while(0)

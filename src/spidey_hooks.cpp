@@ -1,6 +1,7 @@
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
-#include <windows.h>
+#endif
 #include "recomp.h"
 #include "funcs.h"
 #include "spidey_input.h"
@@ -323,8 +324,10 @@ extern "C" void spidey_hook_tex_load(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+#ifdef _WIN32
 extern "C++" HANDLE g_game_thread_handle;
 extern "C++" HANDLE g_n64_game_thread;
+#endif
 extern "C" void FUN_80024ad4(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 6; }
 extern "C" void FUN_80024adc(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 5; }
 extern "C" void FUN_80024ae4(uint8_t* rdram, recomp_context* ctx) { ctx->r2 = 3; }
@@ -344,7 +347,11 @@ extern "C" void spidey_hook_cgame_run(uint8_t* rdram, recomp_context* ctx) {
     // Move main thread onto a dedicated 128KB stack (0x807A0000..0x807BFFF0), strictly above the Z-buffer (0x80700000..0x80796040)
     // and reserved in the game's main heap (0x800FBAD0) immediately after FUN_800c1434 below.
     ctx->r29 = S32(0x807BFFF0u);
+#ifdef _WIN32
     spidey_log_hex("CGAME_RUN_NATIVE_ENTER", 1); DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_game_thread_handle, 0, FALSE, DUPLICATE_SAME_ACCESS); g_n64_game_thread = g_game_thread_handle;
+#else
+    spidey_log_hex("CGAME_RUN_NATIVE_ENTER", 1);
+#endif
     MEM_W(0x1C4C, S32(0x8001 << 16)) = S32(0xB0080516u);
     MEM_W(0x1C48, S32(0x8001 << 16)) = 0x00080516;
     MEM_W(-0x40D0, S32(0x8010 << 16)) = S32(0x800E4278u);

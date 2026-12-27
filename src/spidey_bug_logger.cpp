@@ -1,5 +1,7 @@
 #include "spidey_bug_logger.h"
 
+#ifdef _WIN32
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dbghelp.h>
@@ -692,3 +694,370 @@ const char* spidey_buglog_get_dir(void) {
 }
 
 } // extern "C"
+
+#else // POSIX / Linux implementation
+
+#include "spidey_paths.h"
+
+#include <atomic>
+#include <csignal>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <dlfcn.h>
+#include <exception>
+#include <execinfo.h>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <pthread.h>
+#include <sstream>
+#include <string>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+
+std::mutex                 g_bl_mtx;
+std::string                g_bl_dir;
+std::string                g_bl_path;
+std::string                g_bl_prev_path;
+std::string                g_bl_component = "SpideyApp";
+FILE*                      g_bl_file      = nullptr;
+bool                       g_bl_inited    = false;
+std::atomic<bool>          g_bl_crashing{ false };
+SpideyCrashContextCallback g_bl_ctx_cb    = nullptr;
+
+const char* level_to_str(int level) {
+    switch (level) {
+        case SPIDEY_LOG_DEBUG: return "DEBUG";
+        case SPIDEY_LOG_INFO:  return "INFO ";
+        case SPIDEY_LOG_PERF:  return "PERF ";
+        case SPIDEY_LOG_WARN:  return "WARN ";
+        case SPIDEY_LOG_BUG:   return "BUG  ";
+        case SPIDEY_LOG_ERROR: return "ERROR";
+        case SPIDEY_LOG_CRASH: return "CRASH";
+        default:               return "INFO ";
+    }
+}
+
+void format_timestamp(char* buf, size_t sz) {
+    struct timeval tv{};
+    gettimeofday(&tv, nullptr);
+    struct tm ltm{};
+    localtime_r(&tv.tv_sec, &ltm);
+    snprintf(buf, sz, "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+        ltm.tm_year + 1900, ltm.tm_mon + 1, ltm.tm_mday,
+        ltm.tm_hour, ltm.tm_min, ltm.tm_sec,
+        static_cast<int>(tv.tv_usec / 1000));
+}
+
+void write_raw_unlocked(const char* text) {
+    if (!g_bl_file || !text) return;
+    fseek(g_bl_file, 0, SEEK_END);
+    fputs(text, g_bl_file);
+    fflush(g_bl_file);
+}
+
+void write_line_unlocked(int level, const char* tag, const char* msg) {
+    if (!g_bl_file) return;
+    fseek(g_bl_file, 0, SEEK_END);
+    char ts[32];
+    format_timestamp(ts, sizeof(ts));
+    unsigned long tid = static_cast<unsigned long>(pthread_self()) & 0xFFFFFFFFul;
+    fprintf(g_bl_file, "[%s] [%s] [%s|T%lu] [%s] %s\n",
+        ts, level_to_str(level), g_bl_component.c_str(), tid,
+        tag ? tag : "GEN", msg ? msg : "");
+    fflush(g_bl_file);
+}
+
+void dump_posix_backtrace_unlocked() {
+    if (!g_bl_file) return;
+    void* frames[48]{};
+    int n = backtrace(frames, 48);
+    char** syms = backtrace_symbols(frames, n);
+    fprintf(g_bl_file, "  --- CALL STACK (Most Recent Call First) ---\n");
+    for (int i = 0; i < n; ++i) {
+        Dl_info info{};
+        if (dladdr(frames[i], &info) && info.dli_sname) {
+            ptrdiff_t off = static_cast<const char*>(frames[i]) - static_cast<const char*>(info.dli_saddr);
+            fprintf(g_bl_file, "  #%02d  %p  %s (%s+0x%tx)\n",
+                i, frames[i], info.dli_fname ? info.dli_fname : "?", info.dli_sname, off);
+        } else {
+            fprintf(g_bl_file, "  #%02d  %p  %s\n", i, frames[i], (syms && syms[i]) ? syms[i] : "?");
+        }
+    }
+    if (syms) free(syms);
+    fflush(g_bl_file);
+}
+
+void spidey_posix_signal_handler(int sig) {
+    if (g_bl_crashing.exchange(true)) _exit(128 + sig);
+    const char* name = "UNKNOWN";
+    const char* why  = "Fatal POSIX signal";
+    switch (sig) {
+        case SIGSEGV: name = "SIGSEGV"; why = "Segmentation fault (invalid memory read/write or nullptr)."; break;
+        case SIGABRT: name = "SIGABRT"; why = "Abnormal termination (abort() / assertion / std::terminate)."; break;
+        case SIGFPE:  name = "SIGFPE";  why = "Floating-point or integer divide-by-zero exception."; break;
+        case SIGILL:  name = "SIGILL";  why = "Illegal CPU instruction (corrupt jump target)."; break;
+        case SIGBUS:  name = "SIGBUS";  why = "Bus error (misaligned or unmapped memory access)."; break;
+    }
+    if (g_bl_file) {
+        char ts[32];
+        format_timestamp(ts, sizeof(ts));
+        fprintf(g_bl_file,
+            "\n================================================================================\n"
+            "  [CRASH REPORT - SIGNAL] %s (%s | PID=%d)\n"
+            "================================================================================\n"
+            "  SIGNAL         : %s (%d)\n"
+            "  WHY IT HAPPENED: %s\n",
+            ts, g_bl_component.c_str(), (int)getpid(), name, sig, why);
+        if (g_bl_ctx_cb) {
+            char ctxBuf[2048]{};
+            g_bl_ctx_cb(ctxBuf, sizeof(ctxBuf));
+            if (ctxBuf[0]) fprintf(g_bl_file, "  --- LIVE GAME / ENGINE STATE AT CRASH ---\n%s\n", ctxBuf);
+        }
+        dump_posix_backtrace_unlocked();
+        fprintf(g_bl_file, "================================================================================\n\n");
+        fflush(g_bl_file);
+    }
+    _exit(128 + sig);
+}
+
+void spidey_posix_terminate_handler() {
+    if (g_bl_crashing.exchange(true)) _exit(1);
+    std::string reason = "Unknown unhandled C++ exception or std::terminate() called";
+    if (auto eptr = std::current_exception()) {
+        try { std::rethrow_exception(eptr); }
+        catch (const std::exception& e) { reason = std::string("Unhandled std::exception: ") + e.what(); }
+        catch (...) { reason = "Unhandled non-std C++ exception"; }
+    }
+    if (g_bl_file) {
+        char ts[32];
+        format_timestamp(ts, sizeof(ts));
+        fprintf(g_bl_file,
+            "\n================================================================================\n"
+            "  [CRASH REPORT - C++ EXCEPTION] %s (%s | PID=%d)\n"
+            "================================================================================\n"
+            "  WHY IT HAPPENED: %s\n",
+            ts, g_bl_component.c_str(), (int)getpid(), reason.c_str());
+        dump_posix_backtrace_unlocked();
+        fprintf(g_bl_file, "================================================================================\n\n");
+        fflush(g_bl_file);
+    }
+    _exit(1);
+}
+
+} // namespace
+
+std::string spidey_buglog_explain_code(uint32_t exitCode) {
+    if (exitCode == 0) return "Clean normal exit.";
+    if (exitCode > 128 && exitCode < 160) {
+        int sig = static_cast<int>(exitCode - 128);
+        if (sig == SIGSEGV) return "Terminated by SIGSEGV (Segmentation Fault).";
+        if (sig == SIGABRT) return "Terminated by SIGABRT (Abort / Assertion).";
+        if (sig == SIGILL)  return "Terminated by SIGILL (Illegal Instruction).";
+        if (sig == SIGFPE)  return "Terminated by SIGFPE (Arithmetic Exception).";
+        if (sig == SIGKILL) return "Forcefully killed (SIGKILL).";
+        return "Terminated by signal " + std::to_string(sig) + ".";
+    }
+    return "Exited with non-zero status code " + std::to_string(exitCode) + ".";
+}
+
+extern "C" {
+
+void spidey_buglog_init(const char* componentName, int argc, char** argv, bool rotateExisting) {
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    if (g_bl_inited) return;
+
+    g_bl_component = (componentName && componentName[0]) ? componentName : "SpideyApp";
+
+    std::error_code ec;
+    fs::path dir(spidey_data_dir());
+    fs::create_directories(dir, ec);
+    g_bl_dir       = dir.string();
+    g_bl_path      = (dir / "spidey_bug_report.log").string();
+    g_bl_prev_path = (dir / "spidey_bug_report_prev.log").string();
+
+    if (rotateExisting) {
+        if (fs::exists(g_bl_path, ec) && fs::file_size(g_bl_path, ec) > 0) {
+            fs::remove(g_bl_prev_path, ec);
+            fs::rename(g_bl_path, g_bl_prev_path, ec);
+        }
+        g_bl_file = fopen(g_bl_path.c_str(), "w");
+    } else {
+        bool tooBig = fs::exists(g_bl_path, ec) && fs::file_size(g_bl_path, ec) > (8ULL * 1024ULL * 1024ULL);
+        if (tooBig) {
+            fs::remove(g_bl_prev_path, ec);
+            fs::rename(g_bl_path, g_bl_prev_path, ec);
+            g_bl_file = fopen(g_bl_path.c_str(), "w");
+        } else {
+            g_bl_file = fopen(g_bl_path.c_str(), "a");
+        }
+    }
+
+    g_bl_inited = true;
+    if (!g_bl_file) return;
+
+    char ts[32];
+    format_timestamp(ts, sizeof(ts));
+    char exePath[PATH_MAX]{};
+    ssize_t elen = readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
+    if (elen > 0) exePath[elen] = '\0';
+    char cwd[PATH_MAX]{};
+    if (!getcwd(cwd, sizeof(cwd))) cwd[0] = '\0';
+
+    std::string cmdline;
+    for (int i = 0; i < argc && argv; ++i) {
+        if (i > 0) cmdline += " ";
+        cmdline += argv[i] ? argv[i] : "";
+    }
+
+    fprintf(g_bl_file,
+        "================================================================================\n"
+        "  SPIDER-MAN (2000) HD RECOMPILATION - DIAGNOSTIC & BUG REPORT LOG (LINUX)\n"
+        "  Session Start : %s\n"
+        "  Component     : %s (PID=%d)\n"
+        "  Executable    : %s\n"
+        "  Log Location  : %s\n"
+        "  Working Dir   : %s\n"
+        "  Command Line  : %s\n"
+        "================================================================================\n",
+        ts, g_bl_component.c_str(), (int)getpid(),
+        exePath, g_bl_path.c_str(), cwd, cmdline.c_str());
+    fflush(g_bl_file);
+}
+
+void spidey_buglog_shutdown(const char* reason) {
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    if (!g_bl_file) return;
+    write_line_unlocked(SPIDEY_LOG_INFO, "EXIT", reason ? reason : "Clean shutdown");
+    fprintf(g_bl_file, "-------------------- END OF %s SESSION --------------------\n\n", g_bl_component.c_str());
+    fflush(g_bl_file);
+    fclose(g_bl_file);
+    g_bl_file = nullptr;
+    g_bl_inited = false;
+}
+
+void spidey_buglog_set_crash_context_cb(SpideyCrashContextCallback cb) {
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    g_bl_ctx_cb = cb;
+}
+
+void spidey_buglog_install_crash_handlers(void) {
+    std::set_terminate(spidey_posix_terminate_handler);
+    std::signal(SIGABRT, spidey_posix_signal_handler);
+    std::signal(SIGSEGV, spidey_posix_signal_handler);
+    std::signal(SIGFPE,  spidey_posix_signal_handler);
+    std::signal(SIGILL,  spidey_posix_signal_handler);
+    std::signal(SIGBUS,  spidey_posix_signal_handler);
+}
+
+void spidey_buglog_write(int level, const char* tag, const char* fmt, ...) {
+    if (!fmt) return;
+    char msg[2048];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, args);
+    va_end(args);
+
+    size_t len = strlen(msg);
+    while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r')) msg[--len] = '\0';
+
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    if (!g_bl_file) return;
+    write_line_unlocked(level, tag, msg);
+}
+
+void spidey_buglog_dump_system_info(void) {
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    if (!g_bl_file) return;
+
+    struct utsname u{};
+    if (uname(&u) == 0) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "OS: %s %s %s (%s)", u.sysname, u.release, u.version, u.machine);
+        write_line_unlocked(SPIDEY_LOG_INFO, "SYS", buf);
+    }
+
+    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+    std::string cpu_model = "Unknown CPU";
+    {
+        std::ifstream ci("/proc/cpuinfo");
+        std::string line;
+        while (std::getline(ci, line)) {
+            if (line.rfind("model name", 0) == 0) {
+                auto pos = line.find(':');
+                if (pos != std::string::npos) {
+                    cpu_model = line.substr(pos + 1);
+                    while (!cpu_model.empty() && cpu_model.front() == ' ') cpu_model.erase(cpu_model.begin());
+                }
+                break;
+            }
+        }
+    }
+    char cbuf[512];
+    snprintf(cbuf, sizeof(cbuf), "CPU: %s (%ld logical cores)", cpu_model.c_str(), ncpus);
+    write_line_unlocked(SPIDEY_LOG_INFO, "SYS", cbuf);
+
+    unsigned long long memTotalKb = 0, memAvailKb = 0;
+    {
+        std::ifstream mi("/proc/meminfo");
+        std::string k;
+        unsigned long long v = 0;
+        std::string unit;
+        while (mi >> k >> v >> unit) {
+            if (k == "MemTotal:")     memTotalKb = v;
+            else if (k == "MemAvailable:") memAvailKb = v;
+        }
+    }
+    snprintf(cbuf, sizeof(cbuf), "RAM: %llu MB available / %llu MB total",
+        memAvailKb / 1024ULL, memTotalKb / 1024ULL);
+    write_line_unlocked(SPIDEY_LOG_INFO, "SYS", cbuf);
+}
+
+void spidey_buglog_dump_file(const char* label, const char* filePath) {
+    std::lock_guard<std::mutex> lk(g_bl_mtx);
+    if (!g_bl_file || !filePath) return;
+    std::ifstream in(filePath);
+    if (!in.is_open()) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s not found at %s", label ? label : "File", filePath);
+        write_line_unlocked(SPIDEY_LOG_WARN, "CFG", buf);
+        return;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    std::string body = ss.str();
+    if (body.size() > 8192) body.resize(8192);
+    char hdr[512];
+    snprintf(hdr, sizeof(hdr), "--- %s (%s) ---", label ? label : "Config", filePath);
+    write_line_unlocked(SPIDEY_LOG_INFO, "CFG", hdr);
+    write_raw_unlocked(body.c_str());
+    if (!body.empty() && body.back() != '\n') write_raw_unlocked("\n");
+    write_raw_unlocked("--- END CONFIG ---\n");
+}
+
+void spidey_buglog_log_process_exit(const char* procName, uint32_t exitCode) {
+    std::string why = spidey_buglog_explain_code(exitCode);
+    int lvl = (exitCode == 0) ? SPIDEY_LOG_INFO : SPIDEY_LOG_CRASH;
+    spidey_buglog_write(lvl, "PROC", "%s exited with code 0x%08X (%u) -> %s",
+        procName ? procName : "Process", exitCode, exitCode, why.c_str());
+}
+
+const char* spidey_buglog_get_path(void) {
+    return g_bl_path.c_str();
+}
+
+const char* spidey_buglog_get_dir(void) {
+    return g_bl_dir.c_str();
+}
+
+} // extern "C"
+
+#endif // _WIN32

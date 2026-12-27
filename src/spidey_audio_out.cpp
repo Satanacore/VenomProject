@@ -1,12 +1,16 @@
 #include "spidey_audio_out.h"
 #include "spidey_bug_logger.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <mmreg.h>
 #include <ksmedia.h>
 #include <mmsystem.h>
+#else
+#include <SDL.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -123,6 +127,7 @@ struct AudioDSPChain {
 static AudioDSPChain g_dsp;
 
 static std::atomic<bool>        g_audio_running{false};
+static std::atomic<bool>        g_audio_shutting_down{false};
 static std::atomic<uint32_t>    g_src_freq{22050};
 static std::atomic<uint32_t>    g_out_freq{48000};
 static std::atomic<uint32_t>    g_out_ch{2};
@@ -246,6 +251,7 @@ static void pull_resampled_stereo_float(float* out_lr, uint32_t out_frames, uint
     }
 }
 
+#ifdef _WIN32
 static bool is_float_format(const WAVEFORMATEX* fmt) {
     if (!fmt) return false;
     if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) return true;
@@ -519,6 +525,59 @@ static void audio_render_thread_main() {
         CoUninitialize();
     }
 }
+#else
+static SDL_AudioDeviceID g_sdl_audio_dev = 0;
+
+static void sdl_audio_callback(void*, Uint8* stream, int len) {
+    if (!stream || len <= 0) return;
+    uint32_t out_frames = static_cast<uint32_t>(len) / (2u * sizeof(float));
+    uint32_t out_rate = g_out_freq.load();
+    if (out_rate == 0) out_rate = 48000;
+    pull_resampled_stereo_float(reinterpret_cast<float*>(stream), out_frames, out_rate);
+}
+
+static void audio_render_thread_main() {
+    if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+            spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s", SDL_GetError());
+            return;
+        }
+    }
+
+    SDL_AudioSpec want{}, have{};
+    want.freq     = 48000;
+    want.format   = AUDIO_F32SYS;
+    want.channels = 2;
+    want.samples  = 512;
+    want.callback = sdl_audio_callback;
+
+    g_sdl_audio_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (g_sdl_audio_dev == 0) {
+        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "SDL_OpenAudioDevice failed: %s", SDL_GetError());
+        return;
+    }
+
+    g_out_freq.store(static_cast<uint32_t>(have.freq > 0 ? have.freq : 48000));
+    g_backend_name.store("SDL2-DSP");
+    g_device_active.store(true);
+
+    printf("[SpideyAudio] Linux SDL2 Audio + Studio DSP ACTIVE: %uHz %uch float32 (buf=%u frames)\n",
+        g_out_freq.load(), (unsigned)have.channels, (unsigned)have.samples);
+    fflush(stdout);
+    spidey_buglog_write(SPIDEY_LOG_INFO, "AUDIO",
+        "Linux SDL2 Audio + Studio DSP ACTIVE: %uHz %uch float32 (buf=%u frames)",
+        g_out_freq.load(), (unsigned)have.channels, (unsigned)have.samples);
+
+    SDL_PauseAudioDevice(g_sdl_audio_dev, 0);
+    while (g_audio_running.load()) {
+        SDL_Delay(20);
+    }
+
+    SDL_CloseAudioDevice(g_sdl_audio_dev);
+    g_sdl_audio_dev = 0;
+    g_device_active.store(false);
+}
+#endif
 
 static void write_wav_if_enabled() {
     std::lock_guard<std::mutex> lk(g_wav_mtx);
@@ -552,18 +611,21 @@ static void write_wav_if_enabled() {
 } // namespace
 
 void spidey_audio_init() {
+    if (g_audio_shutting_down.load()) return;
     bool expected = false;
     if (!g_audio_running.compare_exchange_strong(expected, true)) return;
     g_audio_thread = std::thread(audio_render_thread_main);
 }
 
 void spidey_audio_shutdown() {
+    g_audio_shutting_down.store(true);
     if (!g_audio_running.exchange(false)) return;
     if (g_audio_thread.joinable()) g_audio_thread.join();
     write_wav_if_enabled();
 }
 
 void spidey_audio_set_frequency(uint32_t freq) {
+    if (g_audio_shutting_down.load()) return;
     if (freq >= 8000 && freq <= 96000) {
         g_src_freq.store(freq);
         printf("[SpideyAudio] N64 AI sample rate set to %uHz (Catmull-Rom cubic + 24dB/oct LPF -> %s @ %uHz)\n",
@@ -579,7 +641,7 @@ void spidey_audio_set_frequency(uint32_t freq) {
 }
 
 void spidey_audio_queue_n64_samples(const int16_t* rdram_samples, size_t sample_count) {
-    if (!rdram_samples || sample_count < 2) return;
+    if (!rdram_samples || sample_count < 2 || g_audio_shutting_down.load()) return;
     if (!g_audio_running.load()) spidey_audio_init();
 
     const size_t frames = sample_count / 2;

@@ -1,5 +1,12 @@
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <cerrno>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <SDL.h>
 #include <nfd.h>
 #include "imgui.h"
@@ -64,14 +71,14 @@ static bool spidey_has_dev_source_tree() {
 }
 static const bool kDevBuild = spidey_has_dev_source_tree();
 
-static const std::string kProjectRoot  = spidey_root_dir();
+static const std::string kProjectRoot  = spidey_data_dir();
 static const std::string kSettingsPath = spidey_path("spidey_settings.json");
 static const std::string kLauncherCfg  = spidey_path("spidey_launcher.cfg");
 static const std::string kPacksDir     = spidey_path("textures/packs");
 static const std::string kGameExe      = spidey_find_game_exe();
 static const std::string kGameRomDst   = spidey_find_rom_path();
-static const std::string kDefaultBgImg = spidey_path("assets/launcher_bg.jpg");
-static const std::string kGameUiDir    = spidey_path("assets/game_ui");
+static const std::string kDefaultBgImg = spidey_asset_path("assets/launcher_bg.jpg");
+static const std::string kGameUiDir    = spidey_asset_path("assets/game_ui");
 
 struct GameSettings {
     bool  fullscreen           = false;
@@ -139,7 +146,25 @@ static std::atomic<float> g_progress{ 0.0f };
 static std::string  g_status = "Ready to Play";
 static std::string  g_toast_msg;
 static float        g_toast_timer = 0.0f;
+#ifdef _WIN32
 static HANDLE       g_game_proc = nullptr;
+#else
+static pid_t        g_game_pid = -1;
+#endif
+
+static void open_path_external(const std::string& path) {
+    if (path.empty()) return;
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        execlp("xdg-open", "xdg-open", path.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+#endif
+}
 
 // Cached environment inspection
 static bool         g_exe_exists = false;
@@ -199,6 +224,7 @@ static void add_log(const std::string& line) {
 }
 
 static bool is_game_running() {
+#ifdef _WIN32
     if (!g_game_proc) return false;
     DWORD code = 0;
     if (GetExitCodeProcess(g_game_proc, &code) && code == STILL_ACTIVE) return true;
@@ -218,6 +244,32 @@ static bool is_game_running() {
         add_log("[OK] SpideyHDRecomp.exe exited cleanly (code 0).");
     }
     return false;
+#else
+    if (g_game_pid <= 0) return false;
+    int status = 0;
+    pid_t r = waitpid(g_game_pid, &status, WNOHANG);
+    if (r == 0) return true;
+    uint32_t code = 0;
+    if (r > 0) {
+        if (WIFEXITED(status)) code = static_cast<uint32_t>(WEXITSTATUS(status));
+        else if (WIFSIGNALED(status)) code = 128u + static_cast<uint32_t>(WTERMSIG(status));
+    }
+    g_game_pid = -1;
+    spidey_buglog_log_process_exit("SpideyHDRecomp", code);
+    if (code != 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "[ERROR] SpideyHDRecomp exited abnormally (code %u) -> %s",
+            code, spidey_buglog_explain_code(code).c_str());
+        {
+            std::lock_guard<std::mutex> lk(g_log_mtx);
+            g_logs.push_back(msg);
+        }
+        show_toast("Game crashed! Full report saved to spidey_bug_report.log", 6.0f);
+    } else {
+        add_log("[OK] SpideyHDRecomp exited cleanly (code 0).");
+    }
+    return false;
+#endif
 }
 
 static bool safe_exists(const fs::path& p) {
@@ -458,17 +510,20 @@ static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std
 static void launch_game_now(bool force_copy_rom = false) {
     save_game_settings();
     if (!safe_exists(kGameExe)) {
-        show_toast("SpideyHDRecomp.exe is missing - please reinstall VenomProject", 4.5f);
+        show_toast("SpideyHDRecomp executable is missing - please reinstall VenomProject", 4.5f);
         return;
     }
-    // The game reads Spider-Man (USA).z64 from the root folder. If it is not
+    // The game reads Spider-Man (USA).z64 from the writable data folder. If it is not
     // there yet (or the user clicked Copy ROM & Play with a new ROM), install it now.
+    const std::string writable_rom_dst = spidey_data_dir() + "/Spider-Man (USA).z64";
     if (force_copy_rom || !safe_exists(kGameRomDst)) {
         std::string title;
-        if (safe_exists(g_bcfg.rom_path) && normalize_and_copy_rom(fs::path(g_bcfg.rom_path), fs::path(kGameRomDst), title)) {
-            add_log("[OK] Installed ROM: \"" + title + "\" -> " + kGameRomDst);
+        std::error_code ec;
+        fs::create_directories(fs::path(writable_rom_dst).parent_path(), ec);
+        if (safe_exists(g_bcfg.rom_path) && normalize_and_copy_rom(fs::path(g_bcfg.rom_path), fs::path(writable_rom_dst), title)) {
+            add_log("[OK] Installed ROM: \"" + title + "\" -> " + writable_rom_dst);
             refresh_environment_status();
-        } else if (!safe_exists(kGameRomDst)) {
+        } else if (!safe_exists(kGameRomDst) && !safe_exists(writable_rom_dst)) {
             show_toast("ROM missing - select your Spider-Man (USA) ROM in ROM Setup!", 4.5f);
             g_active_tab = TAB_ROM;
             return;
@@ -478,6 +533,7 @@ static void launch_game_now(bool force_copy_rom = false) {
         show_toast("Spider-Man HD is already running!", 2.5f);
         return;
     }
+#ifdef _WIN32
     SHELLEXECUTEINFOA sei{};
     sei.cbSize = sizeof(sei);
     sei.fMask  = SEE_MASK_NOCLOSEPROCESS;
@@ -496,6 +552,24 @@ static void launch_game_now(bool force_copy_rom = false) {
         add_log(eb);
         show_toast("Failed to launch SpideyHDRecomp.exe", 3.5f);
     }
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (chdir(kProjectRoot.c_str()) != 0) {}
+        char* argv_exec[2] = { const_cast<char*>(kGameExe.c_str()), nullptr };
+        execv(kGameExe.c_str(), argv_exec);
+        _exit(127);
+    } else if (pid > 0) {
+        g_game_pid = pid;
+        add_log("[LAUNCH] Started SpideyHDRecomp with current spidey_settings.json.");
+        show_toast("Launching Spider-Man (2000) HD...", 3.0f);
+    } else {
+        char eb[192];
+        snprintf(eb, sizeof(eb), "[ERROR] Failed to fork SpideyHDRecomp (errno=%d).", errno);
+        add_log(eb);
+        show_toast("Failed to launch SpideyHDRecomp", 3.5f);
+    }
+#endif
 }
 
 static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std::string& out_title) {
@@ -536,7 +610,11 @@ static bool normalize_and_copy_rom(const fs::path& src, const fs::path& dst, std
 
 static int run_command_logged(const std::string& cmd) {
     add_log("[RUN] " + cmd);
+#ifdef _WIN32
     FILE* pipe = _popen((cmd + " 2>&1").c_str(), "r");
+#else
+    FILE* pipe = popen((cmd + " 2>&1").c_str(), "r");
+#endif
     if (!pipe) return -1;
     char buffer[512];
     while (fgets(buffer, sizeof(buffer), pipe)) {
@@ -544,7 +622,11 @@ static int run_command_logged(const std::string& cmd) {
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
         if (!s.empty()) add_log(s);
     }
+#ifdef _WIN32
     return _pclose(pipe);
+#else
+    return pclose(pipe);
+#endif
 }
 
 // =============================================================================
@@ -1142,7 +1224,7 @@ static void draw_page_graphics() {
     ImGui::SameLine(0.0f, 16.0f);
     if (ImGui::Button("Packs Folder", ImVec2(130.0f, 26.0f))) {
         fs::create_directories(kPacksDir);
-        ShellExecuteA(nullptr, "open", kPacksDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(kPacksDir);
     }
 
     ImGui::EndGroup();
@@ -1394,7 +1476,7 @@ static void draw_page_controller(const SpideyControllerStatus& st) {
         spidey_input_set_rumble(0, true);
         show_toast("Sent Rumble Pak pulse to Controller 1!");
         std::thread([]() {
-            Sleep(260);
+            SDL_Delay(260);
             spidey_input_set_rumble(0, false);
         }).detach();
     }
@@ -1505,7 +1587,7 @@ static void draw_page_rom_setup() {
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 
-    char rom_buf[512]; strncpy_s(rom_buf, g_bcfg.rom_path.c_str(), sizeof(rom_buf) - 1);
+    char rom_buf[512]; snprintf(rom_buf, sizeof(rom_buf), "%s", g_bcfg.rom_path.c_str());
     ImGui::TextDisabled("Spider-Man (USA) N64 ROM (.z64 / .v64 / .n64)");
     ImGui::SetNextItemWidth(avail_w - 195.0f);
     if (ImGui::InputText("##rom_setup", rom_buf, sizeof(rom_buf))) { g_bcfg.rom_path = rom_buf; save_build_cfg(); refresh_environment_status(); }
@@ -1613,21 +1695,21 @@ static void draw_page_hotkeys() {
     ImGui::Spacing();
     const float btn_w = half_w - 32.0f;
     if (ImGui::Button("Open Project Root Folder", ImVec2(btn_w, 30.0f))) {
-        ShellExecuteA(nullptr, "open", kProjectRoot.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(kProjectRoot);
     }
     if (ImGui::Button("Open HD Texture Packs Folder", ImVec2(btn_w, 30.0f))) {
         fs::create_directories(kPacksDir);
-        ShellExecuteA(nullptr, "open", kPacksDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(kPacksDir);
     }
     if (ImGui::Button("Open spidey_settings.json", ImVec2(btn_w, 30.0f))) {
         save_game_settings();
-        ShellExecuteA(nullptr, "open", kSettingsPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(kSettingsPath);
     }
     if (ImGui::Button("Open Bug Report Log (spidey_bug_report.log)", ImVec2(btn_w, 30.0f))) {
-        ShellExecuteA(nullptr, "open", spidey_buglog_get_path(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(spidey_buglog_get_path());
     }
     if (ImGui::Button("Open Build Release / Log Folder", ImVec2(btn_w, 30.0f))) {
-        ShellExecuteA(nullptr, "open", spidey_buglog_get_dir(), nullptr, nullptr, SW_SHOWNORMAL);
+        open_path_external(spidey_buglog_get_dir());
     }
     ImGui::Spacing();
     ImGui::Separator();
@@ -1683,6 +1765,7 @@ static void draw_page_hotkeys() {
 
 } // namespace
 
+#ifdef _WIN32
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     char* fakeArgv[2] = { const_cast<char*>("SpideyLauncher.exe"), lpCmdLine ? lpCmdLine : const_cast<char*>("") };
     int fakeArgc = (lpCmdLine && lpCmdLine[0]) ? 2 : 1;
@@ -1695,6 +1778,19 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         const char* p = std::strstr(lpCmdLine, "--page=");
         if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
     }
+#else
+int main(int argc, char** argv) {
+    spidey_buglog_init("SpideyLauncher", argc, argv, true);
+    spidey_buglog_install_crash_handlers();
+    spidey_buglog_dump_system_info();
+    spidey_buglog_dump_file("spidey_settings.json", kSettingsPath.c_str());
+
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && std::strncmp(argv[i], "--page=", 7) == 0) {
+            g_active_tab = std::clamp(std::atoi(argv[i] + 7), 0, 4);
+        }
+    }
+#endif
 
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) != 0) {
@@ -1972,7 +2068,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.14f, 0.24f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.25f, 0.42f, 1.00f));
         if (ImGui::Button("BUG LOG", ImVec2(log_btn_w, 38.0f))) {
-            ShellExecuteA(nullptr, "open", spidey_buglog_get_path(), nullptr, nullptr, SW_SHOWNORMAL);
+            open_path_external(spidey_buglog_get_path());
         }
         ImGui::PopStyleColor(2);
         if (ImGui::IsItemHovered()) {
@@ -2053,7 +2149,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     g_assets.destroy_all();
     if (g_bg_tex) { SDL_DestroyTexture(g_bg_tex); g_bg_tex = nullptr; }
 
+#ifdef _WIN32
     if (g_game_proc) CloseHandle(g_game_proc);
+#endif
     spidey_input_shutdown();
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();

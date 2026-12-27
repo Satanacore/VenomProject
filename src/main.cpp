@@ -13,6 +13,7 @@ extern "C" uint32_t g_spidey_last_func;
 extern const char* g_spidey_leaf_name;
 extern const char* g_spidey_leaf_ring[4];
 extern uint32_t g_spidey_leaf_idx;
+#ifdef _WIN32
 #include <windows.h>
 static LONG WINAPI spidey_veh(EXCEPTION_POINTERS* ep) {
     printf("\n[SpideyDiag] CRASH_TRAP (exc=0x%08lX) @ Ticks=%u | Leaf=%s | LastFn=0x%08X | Chain: %s -> %s -> %s -> %s\n",
@@ -22,38 +23,29 @@ static LONG WINAPI spidey_veh(EXCEPTION_POINTERS* ep) {
     fflush(stdout);
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 static void spidey_atexit_trap() {
     printf("\n[SpideyDiag] ATEXIT_TRAP @ Ticks=%u | Leaf=%s | LastFn=0x%08X\n",
         g_spidey_mainloop_ticks, g_spidey_leaf_name, g_spidey_last_func);
     fflush(stdout);
 } const char* g_spidey_leaf_ring[4] = {"none","none","none","none"}; uint32_t g_spidey_leaf_idx = 0;
 const char* spidey_get_leaf(int back) { return g_spidey_leaf_ring[(g_spidey_leaf_idx - (uint32_t)back) & 3u]; } }
-#include <cstdio>
-extern "C" uint32_t g_spidey_mainloop_ticks;
-extern "C" uint32_t g_spidey_last_func;
-extern const char* g_spidey_leaf_name;
-extern const char* g_spidey_leaf_ring[4];
-extern uint32_t g_spidey_leaf_idx;
+#ifdef _WIN32
 #include <windows.h>
-
-#include <dbghelp.h>
-#include <cstdio>
-extern "C" uint32_t g_spidey_mainloop_ticks;
-extern "C" uint32_t g_spidey_last_func;
-extern const char* g_spidey_leaf_name;
-extern const char* g_spidey_leaf_ring[4];
-extern uint32_t g_spidey_leaf_idx;
-#include <windows.h>
-
 #include <dbghelp.h>
 #include <objbase.h>
+#include <mmsystem.h>
 #include <SDL.h>
 #include <SDL_syswm.h>
+#else
+#include <unistd.h>
+#include <SDL.h>
+static inline uint32_t _byteswap_ulong(uint32_t v) { return __builtin_bswap32(v); }
+#endif
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <mmsystem.h>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -134,7 +126,11 @@ public:
         chosen_api = ultramodern::renderer::GraphicsApi::Vulkan;
         auto* vi = ultramodern::renderer::get_vi_regs();
         RT64::Application::Core core{};
+#ifdef _WIN32
         core.window = win_handle.window;
+#else
+        core.window = win_handle;
+#endif
         core.HEADER = dummy_header; core.RDRAM = rdram; core.DMEM = dummy_dmem; core.IMEM = dummy_imem;
         core.MI_INTR_REG = &dummy_mi_intr; core.DPC_START_REG = &dpc_start; core.DPC_END_REG = &dpc_end;
         core.DPC_CURRENT_REG = &dpc_current; core.DPC_STATUS_REG = &dpc_status; core.DPC_CLOCK_REG = &dpc_clock;
@@ -359,7 +355,11 @@ extern "C" void spidey_alloc_impl(uint8_t* rdram, recomp_context* ctx) {
     ctx->r2 = static_cast<int64_t>(static_cast<int32_t>(ptr));
 }
 
+#ifdef _WIN32
 HANDLE g_n64_game_thread = nullptr; HANDLE g_game_thread_handle = nullptr; static void start_stack_sampler() { std::thread([](){ Sleep(1500); if (!g_n64_game_thread) return; SuspendThread(g_n64_game_thread); CONTEXT c{}; c.ContextFlags = CONTEXT_FULL; GetThreadContext(g_n64_game_thread, &c); STACKFRAME64 sf{}; sf.AddrPC.Offset = c.Rip; sf.AddrPC.Mode = AddrModeFlat; sf.AddrFrame.Offset = c.Rbp; sf.AddrFrame.Mode = AddrModeFlat; sf.AddrStack.Offset = c.Rsp; sf.AddrStack.Mode = AddrModeFlat; HANDLE proc = GetCurrentProcess(); SymInitialize(proc, nullptr, TRUE); char buf[sizeof(SYMBOL_INFO)+128]{}; auto* sym = (SYMBOL_INFO*)buf; sym->SizeOfStruct = sizeof(SYMBOL_INFO); sym->MaxNameLen = 127; std::ofstream f(spidey_path("spidey_boot.log"), std::ios::app); f << "SAMPLE_STACK:"; for (int i=0; i<20 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, g_n64_game_thread, &sf, &c, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); ++i) { DWORD64 disp=0; if (SymFromAddr(proc, sf.AddrPC.Offset, &disp, sym)) f << " <- " << sym->Name << "+0x" << std::hex << disp; } f << std::endl; ResumeThread(g_n64_game_thread); }).detach(); }
+#else
+static void start_stack_sampler() {}
+#endif
 extern "C" void spidey_os_pi_start_dma_impl(uint8_t* rdram, recomp_context* ctx) { static std::vector<uint8_t> s_rom; if (s_rom.empty()) { std::ifstream rf(spidey_find_rom_path(), std::ios::binary | std::ios::ate); if (rf) { auto sz = rf.tellg(); rf.seekg(0); s_rom.resize((size_t)sz); rf.read((char*)s_rom.data(), sz); } } uint32_t mb = (uint32_t)ctx->r4; uint32_t devAddr = (uint32_t)ctx->r7 & 0x0FFFFFFFu; uint32_t vAddr = (uint32_t)MEM_W(0x10, ctx->r29) & 0x1FFFFFFFu; uint32_t len = (uint32_t)MEM_W(0x14, ctx->r29); uint32_t mq = (uint32_t)MEM_W(0x18, ctx->r29); if (mb >= 0x80000000u) { uint32_t mb_mq = (uint32_t)MEM_W(0x04, (int32_t)mb); if (mb_mq >= 0x80000000u) mq = mb_mq; } if (!s_rom.empty() && len > 0 && devAddr + len <= s_rom.size() && vAddr + len <= 0x1000000u) { for (uint32_t i = 0; i < len; ++i) MEM_B(0, (int32_t)(0x80000000u | (vAddr + i))) = s_rom[devAddr + i]; } ctx->r2 = 0; if (mq >= 0x80000000u) { ctx->r4 = (int32_t)mq; ctx->r5 = (int32_t)mb; ctx->r6 = 0; osSendMesg_recomp(rdram, ctx); } }
 extern "C" void spidey_ensure_wads_loaded(uint8_t* rdram, recomp_context* ctx);
 extern "C" void spidey_wait_vblank(uint8_t* rdram, recomp_context* ctx) {
@@ -621,7 +621,10 @@ extern "C" void FUN_800caee8(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800caef0(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800caef8(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_8008a774(uint8_t* rdram, recomp_context* ctx);
-static LONG WINAPI SpideyCrashHandler(EXCEPTION_POINTERS* ep); extern "C" void spidey_dump_decompressed_code(uint8_t* rdram, recomp_context* ctx) { ctx->r29 = static_cast<int64_t>(static_cast<int32_t>(0x800F0000u));
+#ifdef _WIN32
+static LONG WINAPI SpideyCrashHandler(EXCEPTION_POINTERS* ep);
+#endif
+extern "C" void spidey_dump_decompressed_code(uint8_t* rdram, recomp_context* ctx) { ctx->r29 = static_cast<int64_t>(static_cast<int32_t>(0x800F0000u));
     std::ifstream din(spidey_path("decompressed_rdram.bin"), std::ios::binary);
     if (din) {
         din.seekg(0, std::ios::beg);
@@ -640,7 +643,11 @@ static LONG WINAPI SpideyCrashHandler(EXCEPTION_POINTERS* ep); extern "C" void s
             recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80000400u + f.offset), f.func);
         }
     }
-    recomp::overlays::add_loaded_function(static_cast<int32_t>(0x800C20DCu), FUN_800c20dc); log_boot("REGISTERED_ALL_2118_FUNCTIONS"); log_boot("BOOTROM_STUBBED"); VirtualAlloc(rdram + 0x1000, 0x0FFFF000, MEM_COMMIT, PAGE_READWRITE); spidey_buglog_install_crash_handlers(); MEM_W(0, static_cast<int64_t>(static_cast<int32_t>(0x800FBAE4u))) = static_cast<int32_t>(0x807F1000u); MEM_W(0x10, static_cast<int64_t>(static_cast<int32_t>(0x807F1000u))) = 1; MEM_W(0x14, static_cast<int64_t>(static_cast<int32_t>(0x807F1000u))) = static_cast<int32_t>(0x807F1020u); MEM_W(0, static_cast<int64_t>(static_cast<int32_t>(0x800FBF98u))) = 0x400000; ctx->r4 = static_cast<int64_t>(static_cast<int32_t>(0x800E4278u)); FUN_800c0c70(rdram, ctx); MEM_W(0x1C4, static_cast<int64_t>(static_cast<int32_t>(0x800E4278u))) = static_cast<int32_t>(0x80016C30u); MEM_W(-0x1D00, S32(0x8011 << 16)) = S32(0x80340000u); MEM_W(-0x1CFC, S32(0x8011 << 16)) = S32(0x80360000u); MEM_W(-0xBC4, S32(0x8010 << 16)) = S32(0x80340000u); MEM_W(-0x1D1C, S32(0x8011 << 16)) = 0x20000; log_boot("RW_ENABLED");
+    recomp::overlays::add_loaded_function(static_cast<int32_t>(0x800C20DCu), FUN_800c20dc); log_boot("REGISTERED_ALL_2118_FUNCTIONS"); log_boot("BOOTROM_STUBBED");
+#ifdef _WIN32
+    VirtualAlloc(rdram + 0x1000, 0x0FFFF000, MEM_COMMIT, PAGE_READWRITE);
+#endif
+    spidey_buglog_install_crash_handlers(); MEM_W(0, static_cast<int64_t>(static_cast<int32_t>(0x800FBAE4u))) = static_cast<int32_t>(0x807F1000u); MEM_W(0x10, static_cast<int64_t>(static_cast<int32_t>(0x807F1000u))) = 1; MEM_W(0x14, static_cast<int64_t>(static_cast<int32_t>(0x807F1000u))) = static_cast<int32_t>(0x807F1020u); MEM_W(0, static_cast<int64_t>(static_cast<int32_t>(0x800FBF98u))) = 0x400000; ctx->r4 = static_cast<int64_t>(static_cast<int32_t>(0x800E4278u)); FUN_800c0c70(rdram, ctx); MEM_W(0x1C4, static_cast<int64_t>(static_cast<int32_t>(0x800E4278u))) = static_cast<int32_t>(0x80016C30u); MEM_W(-0x1D00, S32(0x8011 << 16)) = S32(0x80340000u); MEM_W(-0x1CFC, S32(0x8011 << 16)) = S32(0x80360000u); MEM_W(-0xBC4, S32(0x8010 << 16)) = S32(0x80340000u); MEM_W(-0x1D1C, S32(0x8011 << 16)) = 0x20000; log_boot("RW_ENABLED");
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x800C0F48u), FUN_800c0f48);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x800C0F40u), FUN_800c0f40);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80024AD4u), FUN_80024ad4);
@@ -754,7 +761,9 @@ extern "C" void spidey_pi_rom_read_impl(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+#ifdef _WIN32
 #include <dbghelp.h>
+#endif
 extern "C" void FUN_80024ad4(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_80024adc(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_80024ae4(uint8_t* rdram, recomp_context* ctx);
@@ -788,6 +797,7 @@ extern "C" void FUN_80045f08(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800e26d4(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_800d9f3c(uint8_t* rdram, recomp_context* ctx);
 extern "C" void FUN_80028428(uint8_t* rdram, recomp_context* ctx);
+#ifdef _WIN32
 static LONG WINAPI SpideyCrashHandler(EXCEPTION_POINTERS* ep) {
     if (ep && ep->ExceptionRecord) {
         DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -835,6 +845,7 @@ static LONG WINAPI SpideyCrashHandler(EXCEPTION_POINTERS* ep) {
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 extern "C" { extern uint32_t g_spidey_mainloop_ticks; int32_t g_spidey_last_case = -1; uint32_t g_spidey_phase = 0; uint32_t g_spidey_last_msg = 0xFFFFFFFFu; uint32_t g_spidey_last_func = 0; } extern uint32_t g_spidey_gfx_tasks;
 static void poll_sdl_input();
@@ -844,7 +855,9 @@ extern uint32_t g_spidey_texloads;
 extern bool g_spidey_dump_dl;
 static uint32_t p_gfx = 0, p_tr = 0, p_tri = 0, p_tl = 0; static bool did_struct_scan = false;
 static uint32_t prev_next_id = 0, prev_scr = 0;
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 extern "C" {
     uint32_t g_spidey_vi_fb = 0; extern const char* g_spidey_leaf_name;
     uint32_t g_spidey_trace_ring[16] = {0};
@@ -1083,18 +1096,27 @@ static void spidey_request_quit() {
     }
     // Fail-safe watchdog so Alt+F4 / Window Close NEVER hangs on stuck N64/RT64 threads
     std::thread([]() {
+#ifdef _WIN32
         Sleep(250);
         TerminateProcess(GetCurrentProcess(), 0);
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        _exit(0);
+#endif
     }).detach();
     spidey_settings_save();
     spidey_audio_shutdown();
     spidey_buglog_shutdown("Normal game exit (Alt+F4 / Window Close)");
+#ifdef _WIN32
     timeEndPeriod(1);
+#endif
     _exit(0);
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
     timeBeginPeriod(1);
+#endif
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--autotest") == 0) g_spidey_autotest = 1;
         if (strcmp(argv[i], "--extract-ui") == 0) return spidey_extract_rom_ui_assets();
@@ -1106,11 +1128,13 @@ int main(int argc, char** argv) {
     spidey_buglog_dump_system_info();
     spidey_buglog_dump_file("spidey_settings.json", spidey_path("spidey_settings.json").c_str());
 
+#ifdef _WIN32
     DWORD out_type = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE));
     if (out_type == FILE_TYPE_UNKNOWN) {
         if (!AttachConsole(ATTACH_PARENT_PROCESS)) AllocConsole();
         FILE* fp; freopen_s(&fp, "CONOUT$", "w", stdout); freopen_s(&fp, "CONOUT$", "w", stderr);
     }
+#endif
     printf("[SpideyDiag] Live terminal diagnostics attached. Bug report log: %s\n", spidey_buglog_get_path()); fflush(stdout);
     SDL_SetMainReady();
     // Audio is handled directly by our native Windows WASAPI / WinMM engine (spidey_audio_out.cpp)
@@ -1249,8 +1273,12 @@ int main(int argc, char** argv) {
         g_window_thread_id = std::this_thread::get_id();
         g_sdl_window = SDL_CreateWindow("Spider-Man (2000) - N64 HD Recompilation", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
         SDL_SetCursor(SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW));
+#ifdef _WIN32
         SDL_SysWMinfo wmInfo{}; SDL_VERSION(&wmInfo.version); SDL_GetWindowWMInfo(g_sdl_window, &wmInfo);
         g_win_handle.window = wmInfo.info.win.window;
+#else
+        g_win_handle = g_sdl_window;
+#endif
         return g_win_handle;
     };
     cfg.gfx_callbacks.update_gfx = [](ultramodern::gfx_callbacks_t::gfx_data_t) {
@@ -1271,7 +1299,9 @@ int main(int argc, char** argv) {
     spidey_audio_shutdown();
     spidey_input_shutdown();
     SDL_DestroyWindow(g_sdl_window); SDL_Quit();
+#ifdef _WIN32
     timeEndPeriod(1);
+#endif
     spidey_buglog_shutdown("Normal game exit");
     return 0;
 }

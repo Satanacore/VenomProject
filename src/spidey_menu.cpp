@@ -13,7 +13,11 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <ctime>
+#endif
 
 #include <json/json.hpp>
 #include "imgui.h"
@@ -86,9 +90,25 @@ static const char* spidey_tod_stage_name(int stage) {
     }
 }
 
-static int spidey_tod_get_active_stage(const SpideySettings& s, SYSTEMTIME* out_st = nullptr) {
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
+struct SpideyLocalTime {
+    uint16_t wHour = 12;
+    uint16_t wMinute = 0;
+};
+
+static int spidey_tod_get_active_stage(const SpideySettings& s, SpideyLocalTime* out_st = nullptr) {
+    SpideyLocalTime st{};
+#ifdef _WIN32
+    SYSTEMTIME wst{};
+    GetLocalTime(&wst);
+    st.wHour = wst.wHour;
+    st.wMinute = wst.wMinute;
+#else
+    std::time_t now = std::time(nullptr);
+    struct tm ltm{};
+    localtime_r(&now, &ltm);
+    st.wHour = static_cast<uint16_t>(ltm.tm_hour);
+    st.wMinute = static_cast<uint16_t>(ltm.tm_min);
+#endif
     if (out_st) *out_st = st;
     if (s.time_of_day_mode >= 1 && s.time_of_day_mode <= 4) {
         return s.time_of_day_mode;
@@ -704,7 +724,7 @@ void spidey_menu_draw(
 
             ImGui::Spacing();
             {
-                SYSTEMTIME st{};
+                SpideyLocalTime st{};
                 int active_stage = spidey_tod_get_active_stage(g_settings, &st);
                 bool in_outdoor = (g_tod_screen_id.load() == 15u && g_tod_is_outdoor.load());
                 int hr12 = st.wHour % 12; if (hr12 == 0) hr12 = 12;
@@ -1074,7 +1094,7 @@ void spidey_menu_draw(
 
             ImGui::Spacing();
             {
-                SYSTEMTIME st{};
+                SpideyLocalTime st{};
                 int active_stage = spidey_tod_get_active_stage(g_settings, &st);
                 bool in_outdoor = (g_tod_screen_id.load() == 15u && g_tod_is_outdoor.load());
                 int hr12 = st.wHour % 12; if (hr12 == 0) hr12 = 12;

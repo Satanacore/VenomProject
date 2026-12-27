@@ -1,7 +1,9 @@
 #include "spidey_input.h"
 
 #include <SDL.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -135,6 +137,7 @@ static void close_controller_by_id(SDL_JoystickID jid) {
 }
 
 static void read_keyboard_port0(uint16_t& btns, float& sx, float& sy) {
+#ifdef _WIN32
     auto down = [](int vk) -> bool { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
 
     float kx = 0.0f, ky = 0.0f;
@@ -159,6 +162,36 @@ static void read_keyboard_port0(uint16_t& btns, float& sx, float& sy) {
     if (down('K'))                    btns |= 0x0004u;
     if (down('L') || down('E'))       btns |= 0x0002u;
     if (down('I'))                    btns |= 0x0001u;
+#else
+    int num_keys = 0;
+    const Uint8* ks = SDL_GetKeyboardState(&num_keys);
+    auto down = [&](SDL_Scancode sc) -> bool {
+        return ks && static_cast<int>(sc) < num_keys && ks[sc] != 0;
+    };
+
+    float kx = 0.0f, ky = 0.0f;
+    if (down(SDL_SCANCODE_W) || down(SDL_SCANCODE_UP))    { ky += 1.0f; btns |= 0x0800u; }
+    if (down(SDL_SCANCODE_S) || down(SDL_SCANCODE_DOWN))  { ky -= 1.0f; btns |= 0x0400u; }
+    if (down(SDL_SCANCODE_A) || down(SDL_SCANCODE_LEFT))  { kx -= 1.0f; btns |= 0x0200u; }
+    if (down(SDL_SCANCODE_D) || down(SDL_SCANCODE_RIGHT)) { kx += 1.0f; btns |= 0x0100u; }
+    if (kx != 0.0f && ky != 0.0f) {
+        kx *= 0.70710678f;
+        ky *= 0.70710678f;
+    }
+    if (std::fabs(kx) > std::fabs(sx)) sx = kx;
+    if (std::fabs(ky) > std::fabs(sy)) sy = ky;
+
+    if (down(SDL_SCANCODE_RETURN))                           btns |= 0x1000u;
+    if (down(SDL_SCANCODE_SPACE) || down(SDL_SCANCODE_Z))    btns |= 0x8000u;
+    if (down(SDL_SCANCODE_X) || down(SDL_SCANCODE_J))        btns |= 0x4000u;
+    if (down(SDL_SCANCODE_LSHIFT))                           btns |= 0x2000u;
+    if (down(SDL_SCANCODE_R))                                btns |= 0x0010u;
+    if (down(SDL_SCANCODE_Q))                                btns |= 0x0020u;
+    if (down(SDL_SCANCODE_U))                                btns |= 0x0008u;
+    if (down(SDL_SCANCODE_K))                                btns |= 0x0004u;
+    if (down(SDL_SCANCODE_L) || down(SDL_SCANCODE_E))        btns |= 0x0002u;
+    if (down(SDL_SCANCODE_I))                                btns |= 0x0001u;
+#endif
 }
 
 } // namespace
