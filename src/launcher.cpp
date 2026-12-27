@@ -14,6 +14,8 @@
 #include "spidey_game_ui_assets.h"
 #include "spidey_bug_logger.h"
 #include "spidey_paths.h"
+#include "spidey_version.h"
+#include "spidey_updater.h"
 
 #include <algorithm>
 #include <atomic>
@@ -119,6 +121,7 @@ struct BuildConfig {
     std::string build_dir; // No default: the user picks their CMake build folder in Build Studio.
     std::string bg_image_path        = kDefaultBgImg;
     float       bg_dim               = 0.34f;
+    bool        auto_check_updates   = true;
 };
 
 enum NavTab : int {
@@ -139,6 +142,11 @@ static std::atomic<float> g_progress{ 0.0f };
 static std::string  g_status = "Ready to Play";
 static std::string  g_toast_msg;
 static float        g_toast_timer = 0.0f;
+static bool         g_update_banner_dismissed = false;
+static bool         g_update_manual_check     = false;
+static bool         g_show_release_notes      = false;
+static bool         g_test_update_dryrun      = false;
+static bool         g_test_update_autodl      = false;
 static HANDLE       g_game_proc = nullptr;
 
 // Cached environment inspection
@@ -290,7 +298,8 @@ static void save_build_cfg() {
             << "build_dir=" << g_bcfg.build_dir << "\n";
     }
     out << "bg_image_path=" << g_bcfg.bg_image_path << "\n"
-        << "bg_dim=" << g_bcfg.bg_dim << "\n";
+        << "bg_dim=" << g_bcfg.bg_dim << "\n"
+        << "auto_check_updates=" << (g_bcfg.auto_check_updates ? 1 : 0) << "\n";
 }
 
 static void load_build_cfg() {
@@ -304,6 +313,7 @@ static void load_build_cfg() {
         if (k == "rom_path") g_bcfg.rom_path = v;
         else if (k == "bg_image_path" && !v.empty()) g_bcfg.bg_image_path = v;
         else if (k == "bg_dim") { try { g_bcfg.bg_dim = std::clamp(std::stof(v), 0.10f, 0.78f); } catch (...) {} }
+        else if (k == "auto_check_updates") g_bcfg.auto_check_updates = (v != "0" && v != "false");
         else if (kDevBuild && k == "symbols_path") g_bcfg.symbols_path = v;
         else if (kDevBuild && k == "n64recomp_exe") g_bcfg.n64recomp_exe = v;
         else if (kDevBuild && k == "recompiled_funcs_dir") g_bcfg.recompiled_funcs_dir = v;
@@ -1671,26 +1681,287 @@ static void draw_page_hotkeys() {
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("CardAbout", ImVec2(avail_w, 122.0f), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("CardAbout", ImVec2(avail_w, 166.0f), false, ImGuiWindowFlags_NoScrollbar);
     {
         ImVec2 c0 = ImGui::GetWindowPos();
-        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 122.0f),
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 166.0f),
             IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
             IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(235, 175, 72, 200));
     }
     ImGui::SetCursorPos(ImVec2(16.0f, 14.0f));
     ImGui::BeginGroup();
     if (g_font_h2) ImGui::PushFont(g_font_h2);
-    ImGui::TextColored(ImVec4(1.0f, 0.44f, 0.46f, 1.0f), "SPIDER-MAN (2000) N64 HD RECOMPILATION ENGINE");
+    ImGui::TextColored(ImVec4(1.0f, 0.44f, 0.46f, 1.0f), "SPIDER-MAN (2000) N64 HD RECOMPILATION  |  V%s", VENOM_APP_VERSION);
     if (g_font_h2) ImGui::PopFont();
     ImGui::PushTextWrapPos(avail_w - 20.0f);
     ImGui::TextWrapped(
         "Powered by N64Recomp + N64ModernRuntime + RT64 with decoupled 30Hz native physics and up to 240Hz "
         "3D transform interpolation, 1x-16x (8K) SSAA scaling, AMD FidelityFX FSR 4.1.2 ML, Ray-Tracing & Dynamic "
-        "Time-of-Day lighting, native WASAPI Studio DSP 48kHz audio, and full SDL2 hot-plug controller remapping.");
+        "Time-of-Day lighting, native Studio DSP 48kHz audio, and full SDL2 hot-plug controller remapping.");
     ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    {
+        SpideyUpdateSnapshot us = spidey_updater_get_snapshot();
+        bool busy_upd = (us.state == SpideyUpdateState::Checking || us.state == SpideyUpdateState::Downloading ||
+                         us.state == SpideyUpdateState::Verifying || us.state == SpideyUpdateState::Installing);
+        ImGui::BeginDisabled(busy_upd);
+        if (ImGui::Button("CHECK FOR UPDATES", ImVec2(190.0f, 28.0f))) {
+            g_update_manual_check = true;
+            g_update_banner_dismissed = false;
+            spidey_updater_check_async();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0.0f, 14.0f);
+        if (ImGui::Checkbox("Check on Startup", &g_bcfg.auto_check_updates)) {
+            save_build_cfg();
+        }
+        ImGui::SameLine(0.0f, 18.0f);
+        ImVec4 st_col = ImVec4(0.62f, 0.78f, 0.96f, 1.0f);
+        if (us.state == SpideyUpdateState::UpdateAvailable) st_col = ImVec4(1.0f, 0.88f, 0.30f, 1.0f);
+        else if (us.state == SpideyUpdateState::UpToDate)   st_col = ImVec4(0.38f, 0.92f, 0.56f, 1.0f);
+        else if (us.state == SpideyUpdateState::Error)      st_col = ImVec4(1.0f, 0.45f, 0.45f, 1.0f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(st_col, "%s", us.status_text.c_str());
+        if (us.state == SpideyUpdateState::UpdateAvailable && g_update_banner_dismissed) {
+            ImGui::SameLine(0.0f, 10.0f);
+            if (ImGui::SmallButton("SHOW UPDATE BANNER")) {
+                g_update_banner_dismissed = false;
+            }
+        }
+    }
     ImGui::EndGroup();
     ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
+static void open_external_url(const std::string& url) {
+    if (url.empty()) return;
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    pid_t pid = fork();
+    if (pid == 0) {
+        const char* argv[] = { "xdg-open", url.c_str(), nullptr };
+        execvp("xdg-open", const_cast<char* const*>(argv));
+        _exit(127);
+    }
+#endif
+}
+
+static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, bool& request_exit) {
+    if (g_test_update_autodl && upd.state == SpideyUpdateState::UpdateAvailable) {
+        g_test_update_autodl = false;
+        spidey_updater_start_download_async();
+    }
+    // Auto-handoff to the verified installer / AppImage once download + SHA-256 verification succeed.
+    if (upd.state == SpideyUpdateState::ReadyToInstall && !g_test_update_dryrun && !is_game_running()) {
+        std::string apply_err;
+        if (spidey_updater_apply_and_relaunch(apply_err)) {
+            request_exit = true;
+            return;
+        } else if (!apply_err.empty()) {
+            add_log("[ERROR] Auto-update apply failed: " + apply_err);
+            show_toast("Update install failed: " + apply_err, 5.0f);
+        }
+    }
+
+    const bool show_avail = (upd.state == SpideyUpdateState::UpdateAvailable && !g_update_banner_dismissed);
+    const bool show_prog  = (upd.state == SpideyUpdateState::Downloading ||
+                             upd.state == SpideyUpdateState::Verifying ||
+                             upd.state == SpideyUpdateState::ReadyToInstall ||
+                             upd.state == SpideyUpdateState::Installing);
+    const bool show_err   = (upd.state == SpideyUpdateState::Error && g_update_manual_check && !g_update_banner_dismissed);
+    if (!show_avail && !show_prog && !show_err) return;
+
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    float bar_h   = show_prog ? 76.0f : 68.0f;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("UpdateBanner", ImVec2(avail_w, bar_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 b0 = ImGui::GetWindowPos();
+        ImVec2 b1(b0.x + avail_w, b0.y + bar_h);
+        float pulse = 0.5f + 0.5f * std::sin(elapsed * 3.2f);
+        ImU32 top_c = show_err
+            ? IM_COL32(62, 16, 22, 232)
+            : IM_COL32(28, 22, 54, 236);
+        ImU32 bot_c = show_err
+            ? IM_COL32(36, 10, 14, 240)
+            : IM_COL32(14, 18, 38, 242);
+        ImU32 bd_c = show_err
+            ? IM_COL32(245, 95, 95, 235)
+            : IM_COL32(255, static_cast<int>(198 + 38 * pulse), 75, 240);
+        ImU32 accent = show_err ? IM_COL32(235, 52, 62, 255) : IM_COL32(255, 206, 66, 255);
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, b0, b1, top_c, bot_c, bd_c, 1.0f, accent);
+    }
+
+    ImGui::SetCursorPos(ImVec2(16.0f, 10.0f));
+    if (show_avail) {
+        char head[160];
+        double mb = static_cast<double>(upd.total_bytes) / (1024.0 * 1024.0);
+        snprintf(head, sizeof(head), "UPDATE AVAILABLE: v%s  (CURRENT: v%s  |  %.1f MB)",
+            upd.latest_version.c_str(), upd.current_version.c_str(), mb);
+
+        draw_badge("NEW", ImVec4(0.84f, 0.14f, 0.20f, 1.0f), ImVec4(1.0f, 0.96f, 0.78f, 1.0f));
+        ImGui::SameLine(0.0f, 10.0f);
+        if (g_font_h2) ImGui::PushFont(g_font_h2);
+        ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.42f, 1.0f), "%s", head);
+        if (g_font_h2) ImGui::PopFont();
+
+        // Right-anchored action buttons: RELEASE NOTES | UPDATE NOW | LATER
+        const float later_w = 78.0f;
+        const float upd_w   = 138.0f;
+        const float notes_w = 152.0f;
+        float rx = avail_w - 16.0f - later_w - 8.0f - upd_w - 8.0f - notes_w;
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, rx), 17.0f));
+
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.20f, 0.36f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.30f, 0.52f, 1.0f));
+        if (ImGui::Button("RELEASE NOTES", ImVec2(notes_w, 34.0f))) {
+            g_show_release_notes = true;
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::SameLine(0.0f, 8.0f);
+        bool game_active = is_game_running();
+        ImGui::BeginDisabled(game_active);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.54f, 0.26f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.68f, 0.34f, 1.0f));
+        if (ImGui::Button("UPDATE NOW", ImVec2(upd_w, 34.0f))) {
+            g_update_manual_check = true;
+            spidey_updater_start_download_async();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::EndDisabled();
+        if (game_active && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Close Spider-Man before installing an update.");
+        }
+
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.18f, 0.26f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.28f, 0.38f, 1.0f));
+        if (ImGui::Button("LATER", ImVec2(later_w, 34.0f))) {
+            g_update_banner_dismissed = true;
+        }
+        ImGui::PopStyleColor(2);
+
+        ImGui::SetCursorPos(ImVec2(16.0f, 40.0f));
+        ImGui::TextColored(ImVec4(0.76f, 0.86f, 0.98f, 0.92f),
+            "SHA-256 verified from GitHub Releases - ROM, saves & settings stay safe.");
+    } else if (show_prog) {
+        ImGui::TextColored(ImVec4(1.0f, 0.92f, 0.44f, 1.0f), "%s", upd.status_text.c_str());
+        if (upd.state == SpideyUpdateState::ReadyToInstall && g_test_update_dryrun) {
+            ImGui::SameLine(0.0f, 12.0f);
+            draw_badge(upd.sha256_verified ? "SHA-256 VERIFIED (DRY RUN)" : "DOWNLOADED (DRY RUN)",
+                ImVec4(0.10f, 0.48f, 0.24f, 0.98f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        }
+
+        ImGui::SetCursorPos(ImVec2(16.0f, 36.0f));
+        float bar_w = avail_w - 134.0f;
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.90f, 0.20f, 0.26f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.08f, 0.11f, 0.20f, 0.95f));
+        ImGui::ProgressBar(upd.progress, ImVec2(std::max(120.0f, bar_w), 24.0f));
+        ImGui::PopStyleColor(2);
+
+        ImGui::SameLine(0.0f, 10.0f);
+        if (upd.state == SpideyUpdateState::Downloading) {
+            if (ImGui::Button("CANCEL", ImVec2(92.0f, 24.0f))) {
+                spidey_updater_cancel();
+            }
+        } else if (upd.state == SpideyUpdateState::ReadyToInstall && g_test_update_dryrun) {
+            if (ImGui::Button("DISMISS", ImVec2(92.0f, 24.0f))) {
+                g_update_banner_dismissed = true;
+            }
+        }
+    } else if (show_err) {
+        draw_badge("UPDATE ERROR", ImVec4(0.72f, 0.14f, 0.18f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.72f, 1.0f), "%s",
+            upd.error_text.empty() ? upd.status_text.c_str() : upd.error_text.c_str());
+
+        float rx = avail_w - 16.0f - 82.0f - 8.0f - 116.0f - 8.0f - 84.0f;
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, rx), 14.0f));
+        if (ImGui::Button("RETRY", ImVec2(84.0f, 32.0f))) {
+            spidey_updater_check_async();
+        }
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("OPEN GITHUB", ImVec2(116.0f, 32.0f))) {
+            open_external_url(upd.release_url.empty()
+                ? (std::string("https://github.com/") + VENOM_GITHUB_REPO + "/releases/latest")
+                : upd.release_url);
+        }
+        ImGui::SameLine(0.0f, 8.0f);
+        if (ImGui::Button("DISMISS", ImVec2(82.0f, 32.0f))) {
+            g_update_banner_dismissed = true;
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+    ImGui::Spacing();
+}
+
+static void draw_release_notes_modal(const SpideyUpdateSnapshot& upd) {
+    if (g_show_release_notes) {
+        ImGui::OpenPopup("UpdateReleaseNotesModal");
+        g_show_release_notes = false;
+    }
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 470.0f), ImGuiCond_Appearing);
+
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.05f, 0.07f, 0.14f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.95f, 0.76f, 0.28f, 0.90f));
+    if (ImGui::BeginPopupModal("UpdateReleaseNotesModal", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        if (g_font_h2) ImGui::PushFont(g_font_h2);
+        ImGui::TextColored(ImVec4(1.0f, 0.90f, 0.36f, 1.0f), "VENOMPROJECT v%s - RELEASE NOTES", upd.latest_version.c_str());
+        if (g_font_h2) ImGui::PopFont();
+
+        double mb = static_cast<double>(upd.total_bytes) / (1024.0 * 1024.0);
+        ImGui::TextColored(ImVec4(0.66f, 0.80f, 0.96f, 1.0f),
+            "Installed: v%s   ->   Latest: v%s   |   Package: %s (%.1f MB)",
+            upd.current_version.c_str(), upd.latest_version.c_str(), upd.asset_name.c_str(), mb);
+        ImGui::Separator();
+        ImGui::Spacing();
+
+        ImGui::BeginChild("NotesScroll", ImVec2(0.0f, 326.0f), true);
+        if (upd.release_notes.empty()) {
+            ImGui::TextWrapped("No release notes were provided for this release.");
+        } else {
+            ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x - 8.0f);
+            ImGui::TextUnformatted(upd.release_notes.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
+
+        ImGui::Spacing();
+        bool can_dl = (upd.state == SpideyUpdateState::UpdateAvailable && !is_game_running());
+        ImGui::BeginDisabled(!can_dl);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.54f, 0.26f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.68f, 0.34f, 1.0f));
+        if (ImGui::Button("UPDATE NOW", ImVec2(170.0f, 34.0f))) {
+            g_update_manual_check = true;
+            g_update_banner_dismissed = false;
+            spidey_updater_start_download_async();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::EndDisabled();
+
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::Button("OPEN ON GITHUB", ImVec2(165.0f, 34.0f))) {
+            open_external_url(upd.release_url);
+        }
+
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::Button("CLOSE", ImVec2(110.0f, 34.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleColor(2);
 }
 
@@ -1704,9 +1975,23 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     spidey_buglog_dump_system_info();
     spidey_buglog_dump_file("spidey_settings.json", kSettingsPath.c_str());
 
+    const char* test_update_ver = nullptr;
     if (lpCmdLine) {
         const char* p = std::strstr(lpCmdLine, "--page=");
         if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
+        if (std::strstr(lpCmdLine, "--test-update-autodl")) {
+            test_update_ver = "0.0.1";
+            g_test_update_dryrun = true;
+            g_test_update_autodl = true;
+            g_update_manual_check = true;
+        } else if (std::strstr(lpCmdLine, "--test-update-dryrun")) {
+            test_update_ver = "0.0.1";
+            g_test_update_dryrun = true;
+            g_update_manual_check = true;
+        } else if (std::strstr(lpCmdLine, "--test-update")) {
+            test_update_ver = "0.0.1";
+            g_update_manual_check = true;
+        }
     }
 
     SDL_SetMainReady();
@@ -1721,6 +2006,10 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     load_build_cfg();
     load_game_settings();
     refresh_environment_status();
+    spidey_updater_init(test_update_ver);
+    if (g_bcfg.auto_check_updates || test_update_ver != nullptr) {
+        spidey_updater_check_async();
+    }
 
     SDL_Window* win = SDL_CreateWindow(
         "Spider-Man (2000) HD  |  Recompiled Studio Launcher",
@@ -1830,14 +2119,28 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             rdl->AddImage(g_assets.spiderban.id(), lp0, lp1);
         }
         ImFont* mf_nav = g_font_mono ? g_font_mono : g_font_body;
-        const char* ver_str = "RECOMPILED STUDIO  V2.4";
+        const char* ver_str = "VENOMPROJECT  V" VENOM_APP_VERSION;
         ImVec2 vsz = mf_nav->CalcTextSizeA(10.0f, FLT_MAX, 0.0f, ver_str);
         rdl->AddText(mf_nav, 10.0f, ImVec2((nav_w - vsz.x) * 0.5f, 86.0f), IM_COL32(145, 175, 225, 195), ver_str);
         rdl->AddRectFilledMultiColor(ImVec2(18.0f, 106.0f), ImVec2(nav_w - 18.0f, 108.0f),
             IM_COL32(230, 42, 54, 0), IM_COL32(230, 42, 54, 215),
             IM_COL32(230, 42, 54, 215), IM_COL32(230, 42, 54, 0));
 
-        ImGui::SetCursorPos(ImVec2(14.0f, 122.0f));
+        SpideyUpdateSnapshot upd_snap = spidey_updater_get_snapshot();
+        if (upd_snap.state == SpideyUpdateState::UpdateAvailable && g_update_banner_dismissed) {
+            ImGui::SetCursorPos(ImVec2(24.0f, 114.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.14f, 0.20f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.92f, 0.20f, 0.28f, 1.0f));
+            char ubtn[64];
+            snprintf(ubtn, sizeof(ubtn), "UPDATE AVAILABLE: v%s", upd_snap.latest_version.c_str());
+            if (ImGui::Button(ubtn, ImVec2(nav_w - 48.0f, 24.0f))) {
+                g_update_banner_dismissed = false;
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::SetCursorPos(ImVec2(14.0f, 144.0f));
+        } else {
+            ImGui::SetCursorPos(ImVec2(14.0f, 122.0f));
+        }
 
         struct NavItem { int tab; const char* label; const char* sub; const SpideySprite* icon; };
         const NavItem navs[] = {
@@ -1911,6 +2214,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
         ImGui::Begin("ContentCanvas", nullptr,
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+
+        bool updater_req_exit = false;
+        draw_update_banner(upd_snap, elapsed, updater_req_exit);
+        if (updater_req_exit) {
+            s_launcher_running = false;
+        }
+        draw_release_notes_modal(upd_snap);
 
         switch (g_active_tab) {
             case TAB_HOME:       draw_page_home(elapsed, pad_st); break;
@@ -2084,6 +2394,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     if (g_bg_tex) { SDL_DestroyTexture(g_bg_tex); g_bg_tex = nullptr; }
 
     if (g_game_proc) CloseHandle(g_game_proc);
+    spidey_updater_shutdown();
     spidey_input_shutdown();
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
