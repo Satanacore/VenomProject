@@ -19,23 +19,22 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.2.3)
+## Download & Install (v0.2.6)
 
-Prebuilt Windows installers are published on the **Releases** page of this repository.
+Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
 * The installer includes `SpideyLauncher.exe`, `SpideyHDRecomp.exe`, the required runtime DLLs (including the Microsoft VC++ runtime), UI assets and default config folders.
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v0.2.3
+### What's New in v0.2.6
 
-* **Native Virtual N64 Controller Pak Saving & Loading:** Implemented a full 32 KB virtual Controller Pak (`osPfs*` in `src/spidey_mempak.cpp`) persisted atomically to `config/saves/spidey_mempak.sav`. Native in-game **Save Game**, **Load Game**, **Continue**, unlocked levels in Level Select, costumes, comics, and records all save and persist across restarts automatically—and are preserved when upgrading or uninstalling.
-* **Instant Clean `Alt+F4` / Window Close:** Fixed `Alt+F4` and window-close hanging on N64/RT64 teardown—the game now hides the window immediately, saves settings, shuts down WASAPI audio cleanly, flushes logs, and exits immediately with code `0` (even when `[F2]` is open).
-* **Clean Startup Legal Screen:** Suppressed Spider-Man's premature 3D limb from peeking into the bottom-left of the startup legal copyright screen while keeping the Marvel/Activision/Neversoft splash and title screens untouched.
-* **In-Game F2 Settings Crash Fixed:** Fixed RT64's overlay lifecycle so closing `[F2]` no longer destroys live D3D12/Vulkan ImGui resources while the GPU command list is still in flight (which previously caused `DXGI_ERROR_DEVICE_REMOVED` and a `BufferUploader` crash after 3–4 open/close cycles), preserved the Spider-Man UI theme across reopens, and added a null-map guard in `BufferUploader::threadUpload`.
-* **Level 1 → Level 2 Progression Fixed:** Fixed `.trg` switch-target stub hijacks and guarded MIPS tail-call dispatch so Level 1 transitions cleanly through the *"TOWER: ROGER, EAGLE-ONE."* comic cutscene into Level 2 (*Bank Approach*) at 60 FPS without black-screening.
-* **Audio & Text Stability:** Restored missing audio FX functions (`FUN_800e13b0`–`FUN_800e1cd0`), resolved audio task stack corruption (`FUN_800e0060`), and restored font glyph lookup (`FUN_800d887c`) plus truncated game functions for crisp menus, comic intro, HUD text, and clean 48 kHz WASAPI audio.
-* **Streamlined 5-Tab Player Launcher:** Removed the developer Build Studio tab in favor of a clean 5-tab launcher (**HOME & PLAY**, **FSR 4.1.2 + 16X**, **CONTROLS**, **ROM SETUP**, **HOTKEYS & BG**) styled with in-game sprites/fonts and one-click **COPY ROM & PLAY SPIDER-MAN**.
+* **True Edge-to-Edge 16:9 Widescreen Mode + Synced Launcher & In-Game `[F2]` Toggles:** Fixed Spider-Man (2000)'s 8px CRT safe-area scissor/viewport/Z-buffer inset that forced 3D gameplay and cutscenes into a 4:3 pillarbox, delivering true edge-to-edge 16:9 horizontal FOV expansion while keeping 2D menus, comic panels, and HUD icons unstretched. Added one-click **16:9 Widescreen Mode** toggles in both the **Launcher** (bottom bar + Display card) and the in-game **`[F2]`** menu (Quick Toggles + Display tabs).
+* **Level 3 (*Hostage Situation* — Bank Interior) Progression Fixed:** Merged the split 8-byte epilogue (`FUN_80045f08`) back into `FUN_80045cd0`, restoring all 34 cases (`0..33`) of the between-level cutscene/transition switch table at `0x8001BD08`. Level 2 (*Bank Approach*) now transitions cleanly past the Save Game prompt into Level 3 (*Hostage Situation*) at 180 FPS without crashing, and later level transitions sharing this switch table are fixed as well.
+* **Fixed Level 1 Void Spawn Regression:** Restored the three switch-table `spidey_mips_exec` stubs (`FUN_80088a00`, `FUN_800a4420`, `FUN_800a675c`) alongside all 10 Virtual Controller Pak hooks via `recomp/regenerate_funcs.py`.
+* **FPS-Decoupled Audio (Hardware AI FIFO Pacing + Lock-Free Studio DSP):** Modeled `osAiGetStatus` (`AI_STATUS_FIFO_FULL` / `AI_STATUS_DMA_BUSY`) so N64 `libmus` synthesis runs strictly at `22,050 Hz` on the hardware audio clock across 30 / 60 / 120 / 180+ FPS, with resilient WASAPI Bluetooth A2DP/HFP failover and live default-device hot-swap on Windows and SDL2 audio on Linux.
+* **Native Virtual N64 Controller Pak Saving & Loading:** Full 32 KB virtual Controller Pak (`osPfs*`) persisted atomically to `config/saves/spidey_mempak.sav` (Save/Load Game, Continue, unlocked levels, costumes, comics, and records).
+* **Prior v0.2.x Fixes Included:** Instant clean `Alt+F4` exit, clean startup legal screen, `[F2]` in-game menu stability fix, Level 1 → Level 2 progression, and the streamlined 5-tab ROM Setup launcher.
 
 Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 

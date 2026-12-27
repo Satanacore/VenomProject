@@ -1,12 +1,16 @@
 #include "spidey_interp.h"
+#include "spidey_menu.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 #define HLSL_CPU
 #include "common/rt64_hlslpp.h"
 #include "hle/rt64_application.h"
 #include "hle/rt64_game_frame.h"
+#include "hle/rt64_rdp.h"
+#include "hle/rt64_rsp.h"
 #include "hle/rt64_state.h"
 #include "hle/rt64_workload_queue.h"
 #include "gbi/rt64_gbi_extended.h"
@@ -17,9 +21,12 @@ namespace {
 
 static constexpr int kMaxDlDepth = 32;
 
-static RT64::GBIFunction s_orig_mtx   = nullptr;
-static RT64::GBIFunction s_orig_dl    = nullptr;
-static RT64::GBIFunction s_orig_enddl = nullptr;
+static RT64::GBIFunction s_orig_mtx        = nullptr;
+static RT64::GBIFunction s_orig_dl         = nullptr;
+static RT64::GBIFunction s_orig_enddl      = nullptr;
+static RT64::GBIFunction s_orig_setscissor = nullptr;
+static RT64::GBIFunction s_orig_fillrect   = nullptr;
+static RT64::GBIFunction s_orig_movemem    = nullptr;
 
 // Per-display-list-execution shadow state (runs on the single graphics/DL thread under send_dl mutex)
 static uint32_t s_dl_addr_stack[kMaxDlDepth]{};
@@ -155,17 +162,99 @@ static void spidey_gbi_mtx(RT64::State* state, RT64::DisplayList** dl) {
     if (s_orig_mtx) s_orig_mtx(state, dl);
 }
 
+static void spidey_gbi_setscissor(RT64::State* state, RT64::DisplayList** dl) {
+    if (state && state->rdp && dl && *dl && spidey_settings_get().aspect_mode == 1) {
+        const uint8_t mode = static_cast<uint8_t>((*dl)->p1(24, 2));
+        int32_t ulx = static_cast<int32_t>((*dl)->p0(12, 12));
+        int32_t uly = static_cast<int32_t>((*dl)->p0(0, 12));
+        int32_t lrx = static_cast<int32_t>((*dl)->p1(12, 12));
+        int32_t lry = static_cast<int32_t>((*dl)->p1(0, 12));
+
+        // Spider-Man (2000) N64 clamps full-screen scissors inward by its CRT TV overscan margin
+        // (8px on 640x480 -> [8..631], 4-8px on 320x240 -> [4..315]). Because fbPair.scissorRect
+        // starts at [0..fbW] from the initial clear, that 8px inset defeats RT64's coversWholeWidth
+        // check and forces all 3D scenes into a 4:3 pillarbox. Snap full-width CRT-inset scissors
+        // back to [0..fbW] when 16:9 Widescreen Expand is active, leaving narrow sub-rects untouched.
+        const int32_t fbW = static_cast<int32_t>(state->rdp->colorImage.width);
+        if (fbW >= 256) {
+            const int32_t fbW_fx = fbW * 4;
+            const int32_t margin_fx = (fbW >= 480) ? 64 : 40; // 16px on 640w, 10px on 320w
+            if (ulx >= 0 && ulx <= margin_fx && lrx >= (fbW_fx - margin_fx) && lrx <= fbW_fx) {
+                ulx = 0;
+                lrx = fbW_fx;
+            }
+        }
+        state->rdp->setScissor(mode, ulx, uly, lrx, lry);
+        return;
+    }
+    if (s_orig_setscissor) s_orig_setscissor(state, dl);
+}
+
+static void spidey_gbi_fillrect(RT64::State* state, RT64::DisplayList** dl) {
+    if (state && state->rdp && dl && *dl && spidey_settings_get().aspect_mode == 1) {
+        int32_t ulx = static_cast<int32_t>((*dl)->p1(12, 12));
+        int32_t uly = static_cast<int32_t>((*dl)->p1(0, 12));
+        int32_t lrx = static_cast<int32_t>((*dl)->p0(12, 12));
+        int32_t lry = static_cast<int32_t>((*dl)->p0(0, 12));
+
+        // Widen full-width CRT-inset G_FILLRECTs (Z-buffer clear 0xF69DC75C 0x00020020 and
+        // cutscene letterbox/fade bars) to full [0..fbW] so the entire 16:9 depth & color targets
+        // clear cleanly edge-to-edge without leaving uninitialized margins.
+        const int32_t fbW = static_cast<int32_t>(state->rdp->colorImage.width);
+        if (fbW >= 256) {
+            const int32_t fbW_fx = fbW * 4;
+            const int32_t margin_fx = (fbW >= 480) ? 64 : 40;
+            if (ulx >= 0 && ulx <= margin_fx && lrx >= (fbW_fx - margin_fx) && lrx <= fbW_fx) {
+                ulx = 0;
+                lrx = fbW_fx;
+            }
+        }
+        state->rdp->fillRect(ulx, uly, lrx, lry);
+        return;
+    }
+    if (s_orig_fillrect) s_orig_fillrect(state, dl);
+}
+
+static void spidey_gbi_movemem(RT64::State* state, RT64::DisplayList** dl) {
+    if (s_orig_movemem) s_orig_movemem(state, dl);
+    if (state && state->rsp && state->rdp && dl && *dl && spidey_settings_get().aspect_mode == 1) {
+        const uint8_t index = static_cast<uint8_t>((*dl)->p0(0, 8));
+        if (index == F3DEX2_G_MV_VIEWPORT && state->rsp->viewportStackSize > 0) {
+            const float fbW = static_cast<float>(state->rdp->colorImage.width);
+            if (fbW >= 256.0f) {
+                auto& vp = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
+                const float halfW = std::fabs(vp.scale.x);
+                const float left  = vp.translate.x - halfW;
+                const float right = vp.translate.x + halfW;
+                const float margin_px = (fbW >= 480.0f) ? 16.0f : 10.0f;
+                if (left >= -2.0f && left <= margin_px && right >= (fbW - margin_px) && right <= (fbW + 2.0f)) {
+                    vp.scale.x = (vp.scale.x < 0.0f) ? (-fbW * 0.5f) : (fbW * 0.5f);
+                    vp.translate.x = fbW * 0.5f;
+                    state->rsp->viewportChanged = true;
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 void spidey_interp_hook_gbi(RT64::GBI* gbi) {
     if (!gbi) return;
     RT64::GBI_EXTENDED::initialize();
-    s_orig_mtx   = gbi->map[F3DEX2_G_MTX];
-    s_orig_dl    = gbi->map[F3DEX2_G_DL];
-    s_orig_enddl = gbi->map[F3DEX2_G_ENDDL];
-    gbi->map[F3DEX2_G_MTX]   = &spidey_gbi_mtx;
-    gbi->map[F3DEX2_G_DL]    = &spidey_gbi_dl;
-    gbi->map[F3DEX2_G_ENDDL] = &spidey_gbi_enddl;
+    s_orig_mtx        = gbi->map[F3DEX2_G_MTX];
+    s_orig_dl         = gbi->map[F3DEX2_G_DL];
+    s_orig_enddl      = gbi->map[F3DEX2_G_ENDDL];
+    s_orig_setscissor = gbi->map[0xEDu]; // G_SETSCISSOR
+    s_orig_fillrect   = gbi->map[0xF6u]; // G_FILLRECT
+    s_orig_movemem    = gbi->map[F3DEX2_G_MOVEMEM];
+
+    gbi->map[F3DEX2_G_MTX]     = &spidey_gbi_mtx;
+    gbi->map[F3DEX2_G_DL]      = &spidey_gbi_dl;
+    gbi->map[F3DEX2_G_ENDDL]   = &spidey_gbi_enddl;
+    gbi->map[0xEDu]            = &spidey_gbi_setscissor;
+    gbi->map[0xF6u]            = &spidey_gbi_fillrect;
+    gbi->map[F3DEX2_G_MOVEMEM] = &spidey_gbi_movemem;
 }
 
 void spidey_interp_begin_frame(RT64::State* state) {

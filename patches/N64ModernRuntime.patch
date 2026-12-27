@@ -1,4 +1,4 @@
-diff --git a/librecomp/CMakeLists.txt b/librecomp/CMakeLists.txt
+﻿diff --git a/librecomp/CMakeLists.txt b/librecomp/CMakeLists.txt
 index 716d48b..f8401bd 100644
 --- a/librecomp/CMakeLists.txt
 +++ b/librecomp/CMakeLists.txt
@@ -11,6 +11,59 @@ index 716d48b..f8401bd 100644
  )
  
  if (WIN32)
+diff --git a/librecomp/src/ai.cpp b/librecomp/src/ai.cpp
+index 0195f2b..e330a50 100644
+--- a/librecomp/src/ai.cpp
++++ b/librecomp/src/ai.cpp
+@@ -1,4 +1,5 @@
+ #include "recomp.h"
++#include <atomic>
+ #include <cstdio>
+ #include <string>
+ #include <ultramodern/ultra64.h>
+@@ -6,11 +7,18 @@
+ 
+ #define VI_NTSC_CLOCK 48681812
+ 
++namespace {
++    static std::atomic<uint32_t> g_ai_freq{22050};
++}
++
+ extern "C" void osAiSetFrequency_recomp(uint8_t* rdram, recomp_context* ctx) {
+     uint32_t freq = ctx->r4;
+     // This makes actual audio frequency more accurate to console, but may not be desirable
+     //uint32_t dacRate = (uint32_t)(((float)VI_NTSC_CLOCK / freq) + 0.5f);
+     //freq = VI_NTSC_CLOCK / dacRate;
++    if (freq >= 8000 && freq <= 96000) {
++        g_ai_freq.store(freq, std::memory_order_relaxed);
++    }
+     ctx->r2 = freq;
+     ultramodern::set_audio_frequency(freq);
+ }
+@@ -25,5 +33,22 @@ extern "C" void osAiGetLength_recomp(uint8_t* rdram, recomp_context* ctx) {
+ }
+ 
+ extern "C" void osAiGetStatus_recomp(uint8_t* rdram, recomp_context* ctx) {
+-    ctx->r2 = 0x00000000; // Pretend the audio DMAs finish instantly
++    // Authentic N64 AI hardware status register pacing (decoupled from video FPS!):
++    //   AI_STATUS_DMA_BUSY = 0x40000000 (bit 30)
++    //   AI_STATUS_FIFO_FULL = 0x80000000 (bit 31 -> sign-extended negative in MIPS r2!)
++    // Spider-Man's libmus audio thread polls osAiGetStatus() < 0 (bltz) to wait until the
++    // AI FIFO has room for the next ~25ms DMA buffer, keeping synthesis locked strictly to
++    // the hardware WASAPI sample clock at exact 22,050 Hz regardless of 30/60/120/180+ FPS.
++    const uint32_t freq = g_ai_freq.load(std::memory_order_relaxed);
++    const uint32_t bytes_per_sec = freq * 4u; // 16-bit stereo = 4 bytes/frame
++    const uint32_t rem_bytes = ultramodern::get_remaining_audio_bytes();
++    const uint32_t full_thresh_bytes = (bytes_per_sec * 90u) / 1000u; // ~90ms cushion (absorbs comic decode spikes)
++    const uint32_t busy_thresh_bytes = (bytes_per_sec * 30u) / 1000u; // ~30ms DMA active
++    uint32_t status = 0;
++    if (rem_bytes >= full_thresh_bytes) {
++        status = 0xC0000000u; // FIFO_FULL | DMA_BUSY
++    } else if (rem_bytes >= busy_thresh_bytes) {
++        status = 0x40000000u; // DMA_BUSY
++    }
++    ctx->r2 = S32(status);
+ }
 diff --git a/librecomp/src/cont.cpp b/librecomp/src/cont.cpp
 index 7ad6c21..3341260 100644
 --- a/librecomp/src/cont.cpp
