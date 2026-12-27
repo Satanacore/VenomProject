@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.2.3)
+VenomProject - Spider-Man (2000) HD Recomp (v0.2.4)
 =====================================================
 
 REQUIREMENTS
@@ -30,12 +30,16 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.2.3). Keep backups of your saves.
-- What's new in v0.2.3: Native Virtual N64 Controller Pak saving & loading
-  (stored in config\saves\spidey_mempak.sav — works with Save/Load Game,
-  Continue, Level Unlocks, Costumes, and Comics), instant clean Alt+F4 exit,
-  removed stray limb on startup legal screen, fixed F2 in-game menu crash,
-  fixed Level 1 -> Level 2 transition, and streamlined 5-tab ROM Setup launcher.
+- This is a work-in-progress fan recompilation (v0.2.4). Keep backups of your saves.
+- What's new in v0.2.4: Fixed Level 1 void spawn regression (restored switch-table
+  mips_exec stubs alongside all Virtual Controller Pak hooks), decoupled Windows
+  audio from video/frame-interpolation FPS via hardware AI FIFO pacing (crisp
+  22,050 Hz -> 48 kHz lock-free Studio DSP with zero crackling or tempo drift
+  across 30/60/120/180+ FPS), and added automatic WASAPI Bluetooth A2DP/HFP
+  failover + live default-device hot-swap. Includes Virtual N64 Controller Pak
+  saving & loading (config\saves\spidey_mempak.sav), instant Alt+F4 exit,
+  clean legal screen, F2 menu stability fix, Level 1 -> Level 2 progression,
+  and streamlined 5-tab ROM Setup launcher.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
