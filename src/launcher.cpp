@@ -563,6 +563,8 @@ static void launch_game_now(bool force_copy_rom = false) {
 #else
     pid_t pid = fork();
     if (pid == 0) {
+        // Never inherit software 2D renderer overrides from the launcher into the Vulkan game.
+        unsetenv("SDL_RENDER_DRIVER");
         if (chdir(kProjectRoot.c_str()) != 0) {}
         char* argv_exec[2] = { const_cast<char*>(kGameExe.c_str()), nullptr };
         execv(kGameExe.c_str(), argv_exec);
@@ -1828,8 +1830,23 @@ int main(int argc, char** argv) {
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
     );
     SDL_SetWindowMinimumSize(win, 1060, 680);
-    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    SDL_RaiseWindow(win);
+    SDL_Renderer* ren = nullptr;
+    bool using_sw_renderer = false;
+#ifndef _WIN32
+    // Under WSLg, Xwayland glamor/GLX is unavailable and SDL_RENDERER_ACCELERATED stalls
+    // on llvmpipe software GLX; prefer SDL's fast 2D software renderer unless overridden.
+    const bool is_wslg = (std::getenv("WSL_DISTRO_NAME") != nullptr) || safe_exists("/mnt/wslg");
+    if (is_wslg && std::getenv("SDL_RENDER_DRIVER") == nullptr) {
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+        if (ren) using_sw_renderer = true;
+    }
+#endif
+    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) {
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+        if (ren) using_sw_renderer = true;
+    }
     if (!ren) return 2;
     g_ren_ptr = ren;
     load_background_texture(ren, g_bcfg.bg_image_path);
@@ -1887,6 +1904,7 @@ int main(int argc, char** argv) {
     Uint64 freq = SDL_GetPerformanceFrequency();
 
     while (s_launcher_running) {
+        Uint64 frame_start = SDL_GetPerformanceCounter();
         spidey_input_poll();
         if (spidey_input_consume_remap_completed()) {
             g_gs.controller = spidey_input_get_config();
@@ -2177,6 +2195,15 @@ int main(int argc, char** argv) {
         }
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), ren);
         SDL_RenderPresent(ren);
+
+        // Cap launcher UI frame rate so software/non-VSync Linux & WSLg sessions never busy-spin at 100% CPU.
+        double frame_ms = static_cast<double>(SDL_GetPerformanceCounter() - frame_start) * 1000.0 / static_cast<double>(freq);
+        double target_ms = using_sw_renderer ? 33.0 : 16.0;
+        if (frame_ms < target_ms) {
+            SDL_Delay(static_cast<Uint32>(target_ms - frame_ms));
+        } else if (using_sw_renderer) {
+            SDL_Delay(8);
+        }
     }
 
     g_assets.destroy_all();
