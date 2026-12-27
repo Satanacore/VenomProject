@@ -37,8 +37,12 @@ endif()
 
 link_directories("${SDL2_ROOT}/lib/x64")
 add_executable(SpideyHDRecomp src/main.cpp src/spidey_hooks.cpp src/spidey_mips_exec.cpp src/spidey_input.cpp src/spidey_menu.cpp src/spidey_interp.cpp src/spidey_bug_logger.cpp src/spidey_audio_out.cpp src/n_aspMain_recomp.cpp ${SPIDEY_RECOMP_FUNCS})
+if(WIN32)
+    target_sources(SpideyHDRecomp PRIVATE src/spidey_app.rc)
+endif()
 
 target_include_directories(SpideyHDRecomp PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     "${VENOM_RUNTIME_DIR}/N64Recomp/include"
     "${VENOM_RECOMPILED_FUNCS_DIR}"
     "${VENOM_RUNTIME_DIR}/librecomp/include"
@@ -86,7 +90,11 @@ add_executable(SpideyLauncher WIN32
     "${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp"
     "${IMGUI_DIR}/backends/imgui_impl_sdlrenderer2.cpp"
 )
+if(WIN32)
+    target_sources(SpideyLauncher PRIVATE src/spidey_app.rc)
+endif()
 target_include_directories(SpideyLauncher PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     "${IMGUI_DIR}"
     "${IMGUI_DIR}/backends"
     "${VENOM_RT64_DIR}/src/contrib"

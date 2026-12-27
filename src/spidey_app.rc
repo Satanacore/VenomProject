@@ -1,0 +1,3 @@
+// Shared Windows executable icon (Venom HUD portrait from the game's UI assets).
+// Used by both SpideyLauncher.exe and SpideyHDRecomp.exe.
+1 ICON "venom.ico"
