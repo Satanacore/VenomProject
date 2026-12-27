@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <mmreg.h>
 #include <ksmedia.h>
 #include <mmsystem.h>
@@ -177,10 +178,10 @@ static void pull_resampled_stereo_float(float* out_lr, uint32_t out_frames, uint
 
     g_dsp.ensureConfigured(out_rate, src_rate);
 
-    // Steady target cushion (~65ms of native N64 audio).
-    // Hardware AI FIFO status (osAiGetStatus) paces libmus right into [52ms .. 78ms],
-    // completely decoupled from video framerate (30/60/120/180/240 FPS).
-    const double target_fill = static_cast<double>(src_rate) * 0.065;
+    // Steady target cushion (~85ms of native N64 audio).
+    // Hardware AI FIFO status (osAiGetStatus) paces libmus right into [70ms .. 98ms],
+    // absorbing heavy comic-panel CPU decodes while staying completely decoupled from video FPS.
+    const double target_fill = static_cast<double>(src_rate) * 0.085;
     const double base_step   = static_cast<double>(src_rate) / static_cast<double>(std::max(out_rate, 8000u));
     const float  fade_up_inc = 1.0f / std::max(1.0f, static_cast<float>(out_rate) * 0.006f); // 6ms clickless fade-in
     const float  fade_dn_dec = 1.0f / std::max(1.0f, static_cast<float>(out_rate) * 0.004f); // 4ms clickless fade-out
@@ -188,9 +189,9 @@ static void pull_resampled_stereo_float(float* out_lr, uint32_t out_frames, uint
     uint64_t r = 0, w = 0;
     uint64_t cur_avail = ring_avail_consumer(r, w);
 
-    // Wait until ~45ms is buffered before starting playback (prevents boot stutter & clicks)
+    // Wait until ~55ms is buffered before starting playback (prevents boot stutter & clicks)
     if (!g_primed) {
-        if (cur_avail >= static_cast<uint64_t>(src_rate * 0.045)) {
+        if (cur_avail >= static_cast<uint64_t>(src_rate * 0.055)) {
             g_primed = true;
             g_smooth_fill = static_cast<double>(cur_avail);
             g_fade_gain = 0.0f;
@@ -212,9 +213,9 @@ static void pull_resampled_stereo_float(float* out_lr, uint32_t out_frames, uint
     }
 
     // Ultra-gentle, deadband-gated crystal drift trim (+/-0.12% max -> completely inaudible,
-    // zero pitch wobble). Inside +/-14ms of target_fill, step is 100% exact src_rate / out_rate.
+    // zero pitch wobble). Inside +/-16ms of target_fill, step is 100% exact src_rate / out_rate.
     g_smooth_fill = g_smooth_fill * 0.97 + static_cast<double>(cur_avail) * 0.03;
-    const double deadband = static_cast<double>(src_rate) * 0.014;
+    const double deadband = static_cast<double>(src_rate) * 0.016;
     double err = g_smooth_fill - target_fill;
     double skew = 0.0;
     if (std::fabs(err) > deadband) {
@@ -225,31 +226,44 @@ static void pull_resampled_stereo_float(float* out_lr, uint32_t out_frames, uint
     const double step = base_step * (1.0 + skew);
 
     bool had_underrun_this_block = false;
+    const uint64_t kResumeFrames = static_cast<uint64_t>(src_rate * 0.025); // 25ms cushion before resuming after stall
     for (uint32_t i = 0; i < out_frames; ++i) {
-        while (g_resample_frac >= 1.0) {
-            g_resample_frac -= 1.0;
-            if (r < w) {
-                g_hist_l[0] = g_hist_l[1];
-                g_hist_l[1] = g_hist_l[2];
-                g_hist_l[2] = g_hist_l[3];
-                g_hist_r[0] = g_hist_r[1];
-                g_hist_r[1] = g_hist_r[2];
-                g_hist_r[2] = g_hist_r[3];
-                size_t idx = static_cast<size_t>(r & kRingMask);
-                g_hist_l[3] = static_cast<float>(g_ring_l[idx]) * kInv32768;
-                g_hist_r[3] = static_cast<float>(g_ring_r[idx]) * kInv32768;
-                r++;
-                if (g_in_underrun) {
-                    g_in_underrun = false;
-                }
-            } else {
-                // Extreme OS stall underrun: freeze phase, fade out smoothly (zero hard click!)
+        if (g_in_underrun) {
+            // Check every output sample if producer refilled enough cushion to resume cleanly!
+            if ((w - r) >= kResumeFrames) {
+                g_in_underrun = false;
                 g_resample_frac = 0.0;
-                if (!g_in_underrun) {
+                for (int h = 0; h < 4 && r < w; ++h) {
+                    size_t idx = static_cast<size_t>(r & kRingMask);
+                    g_hist_l[h] = static_cast<float>(g_ring_l[idx]) * kInv32768;
+                    g_hist_r[h] = static_cast<float>(g_ring_r[idx]) * kInv32768;
+                    r++;
+                }
+            }
+        }
+
+        if (!g_in_underrun) {
+            while (g_resample_frac >= 1.0) {
+                g_resample_frac -= 1.0;
+                if (r < w) {
+                    g_hist_l[0] = g_hist_l[1];
+                    g_hist_l[1] = g_hist_l[2];
+                    g_hist_l[2] = g_hist_l[3];
+                    g_hist_r[0] = g_hist_r[1];
+                    g_hist_r[1] = g_hist_r[2];
+                    g_hist_r[2] = g_hist_r[3];
+                    size_t idx = static_cast<size_t>(r & kRingMask);
+                    g_hist_l[3] = static_cast<float>(g_ring_l[idx]) * kInv32768;
+                    g_hist_r[3] = static_cast<float>(g_ring_r[idx]) * kInv32768;
+                    r++;
+                } else {
+                    // Extreme OS stall underrun: pause phase and fade out smoothly; resumes automatically
+                    // once producer refills >= 25ms!
+                    g_resample_frac = 0.0;
                     g_in_underrun = true;
                     had_underrun_this_block = true;
+                    break;
                 }
-                break;
             }
         }
 
@@ -324,6 +338,135 @@ static bool is_pcm16_format(const WAVEFORMATEX* fmt) {
     return false;
 }
 
+static std::string get_device_friendly_name_utf8(IMMDevice* dev) {
+    if (!dev) return "(null)";
+    IPropertyStore* props = nullptr;
+    PROPVARIANT varName;
+    PropVariantInit(&varName);
+    std::string result = "(unknown)";
+    if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) && props) {
+        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &varName)) &&
+            varName.vt == VT_LPWSTR && varName.pwszVal) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, varName.pwszVal, -1, nullptr, 0, nullptr, nullptr);
+            if (n > 1) {
+                result.assign(static_cast<size_t>(n - 1), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, varName.pwszVal, -1, result.data(), n, nullptr, nullptr);
+            }
+        }
+        props->Release();
+    }
+    PropVariantClear(&varName);
+    return result;
+}
+
+static std::wstring get_device_id_w(IMMDevice* dev) {
+    if (!dev) return L"";
+    LPWSTR raw = nullptr;
+    std::wstring id;
+    if (SUCCEEDED(dev->GetId(&raw)) && raw) {
+        id = raw;
+        CoTaskMemFree(raw);
+    }
+    return id;
+}
+
+static bool try_init_wasapi_device(IMMDevice* dev, IAudioClient** outClient, WAVEFORMATEX** outFmt, HRESULT* outHr) {
+    *outClient = nullptr;
+    *outFmt = nullptr;
+    if (outHr) *outHr = E_POINTER;
+    if (!dev) return false;
+
+    IAudioClient* client = nullptr;
+    WAVEFORMATEX* mixFmt = nullptr;
+    HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+    if (FAILED(hr) || !client) {
+        if (outHr) *outHr = hr;
+        return false;
+    }
+
+    // Check DevicePeriod first: a Bluetooth A2DP sink suspended by Hands-Free HFP reports defaultPeriod == 0
+    // and blocks for ~2s per Initialize() call before failing with AUDCLNT_E_UNSUPPORTED_FORMAT (0x88890008).
+    // Skipping immediately makes Bluetooth A2DP <-> Hands-Free failover and hot-swap instantaneous (<10ms)!
+    REFERENCE_TIME defPeriod = 0, minPeriod = 0;
+    HRESULT perHr = client->GetDevicePeriod(&defPeriod, &minPeriod);
+    if (FAILED(perHr) || defPeriod <= 0) {
+        if (outHr) *outHr = FAILED(perHr) ? perHr : AUDCLNT_E_UNSUPPORTED_FORMAT;
+        client->Release();
+        return false;
+    }
+
+    hr = client->GetMixFormat(&mixFmt);
+    if (FAILED(hr) || !mixFmt) {
+        if (outHr) *outHr = hr;
+        client->Release();
+        return false;
+    }
+
+    WAVEFORMATEX* closestFmt = nullptr;
+    HRESULT fmtHr = client->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, mixFmt, &closestFmt);
+    if (fmtHr == S_FALSE && closestFmt) {
+        CoTaskMemFree(mixFmt);
+        mixFmt = closestFmt;
+    } else if (closestFmt) {
+        CoTaskMemFree(closestFmt);
+    }
+
+    if (!is_float_format(mixFmt) && !is_pcm16_format(mixFmt)) {
+        if (outHr) *outHr = AUDCLNT_E_UNSUPPORTED_FORMAT;
+        CoTaskMemFree(mixFmt);
+        client->Release();
+        return false;
+    }
+
+    constexpr REFERENCE_TIME kBufferDuration = 600000; // 60ms shared buffer
+    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, kBufferDuration, 0, mixFmt, nullptr);
+    if (FAILED(hr)) {
+        // Retry with duration = 0 (let Windows Audio Engine choose its native period)
+        client->Release(); client = nullptr;
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client) {
+            hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mixFmt, nullptr);
+        }
+    }
+    if (FAILED(hr)) {
+        // Retry with AUTOCONVERTPCM float32 stereo 48kHz
+        if (client) { client->Release(); client = nullptr; }
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client) {
+            WAVEFORMATEX fltFmt{};
+            fltFmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+            fltFmt.nChannels = 2;
+            fltFmt.nSamplesPerSec = 48000;
+            fltFmt.wBitsPerSample = 32;
+            fltFmt.nBlockAlign = 8;
+            fltFmt.nAvgBytesPerSec = 48000 * 8;
+            hr = client->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                0, 0, &fltFmt, nullptr);
+            if (SUCCEEDED(hr)) {
+                CoTaskMemFree(mixFmt);
+                mixFmt = reinterpret_cast<WAVEFORMATEX*>(CoTaskMemAlloc(sizeof(WAVEFORMATEX)));
+                if (mixFmt) {
+                    std::memcpy(mixFmt, &fltFmt, sizeof(WAVEFORMATEX));
+                } else {
+                    hr = E_OUTOFMEMORY;
+                }
+            }
+        }
+    }
+
+    if (FAILED(hr) || !client || !mixFmt) {
+        if (outHr) *outHr = hr;
+        if (mixFmt) CoTaskMemFree(mixFmt);
+        if (client) client->Release();
+        return false;
+    }
+
+    if (outHr) *outHr = S_OK;
+    *outClient = client;
+    *outFmt = mixFmt;
+    return true;
+}
+
 static bool run_wasapi_session() {
     IMMDeviceEnumerator* enumerator = nullptr;
     IMMDevice* device = nullptr;
@@ -350,80 +493,74 @@ static bool run_wasapi_session() {
         return false;
     }
 
-    hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-    if (FAILED(hr) || !device) {
-        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI GetDefaultAudioEndpoint failed: hr=0x%08lX", (unsigned long)hr);
-        cleanup();
-        return false;
-    }
+    std::wstring primaryDefaultId;
+    std::wstring activeDeviceId;
+    std::string activeDeviceName;
+    bool usingPrimaryDefault = false;
 
-    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
-    if (FAILED(hr) || !client) {
-        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI Activate(IAudioClient) failed: hr=0x%08lX", (unsigned long)hr);
-        cleanup();
-        return false;
-    }
-
-    hr = client->GetMixFormat(&mixFmt);
-    if (FAILED(hr) || !mixFmt) {
-        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI GetMixFormat failed: hr=0x%08lX", (unsigned long)hr);
-        cleanup();
-        return false;
-    }
-
-    const bool useFloat = is_float_format(mixFmt);
-    const bool usePcm16 = is_pcm16_format(mixFmt);
-    if (!useFloat && !usePcm16) {
-        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI unsupported mix format tag=0x%X bits=%u ch=%u",
-            (unsigned)mixFmt->wFormatTag, (unsigned)mixFmt->wBitsPerSample, (unsigned)mixFmt->nChannels);
-        cleanup();
-        return false;
-    }
-
-    // Standard WASAPI Shared Mode (60ms hardware-clocked buffer using exact Windows mixer format).
-    // Works universally across Windows 10/11 HDMI, USB, Bluetooth, and spatial/APO endpoints.
-    constexpr REFERENCE_TIME kBufferDuration = 600000; // 60ms
-    WAVEFORMATEX* closestFmt = nullptr;
-    HRESULT fmtHr = client->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, mixFmt, &closestFmt);
-    if (fmtHr == S_FALSE && closestFmt) {
-        CoTaskMemFree(mixFmt);
-        mixFmt = closestFmt;
-    } else if (closestFmt) {
-        CoTaskMemFree(closestFmt);
-    }
-
-    hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, kBufferDuration, 0, mixFmt, nullptr);
-    if (FAILED(hr)) {
-        // Fallback: ask Windows Audio Engine to auto-convert from standard 48kHz stereo PCM16
-        if (client) { client->Release(); client = nullptr; }
-        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
-        if (SUCCEEDED(hr) && client) {
-            WAVEFORMATEX pcmFmt{};
-            pcmFmt.wFormatTag = WAVE_FORMAT_PCM;
-            pcmFmt.nChannels = 2;
-            pcmFmt.nSamplesPerSec = 48000;
-            pcmFmt.wBitsPerSample = 16;
-            pcmFmt.nBlockAlign = 4;
-            pcmFmt.nAvgBytesPerSec = 48000 * 4;
-            pcmFmt.cbSize = 0;
-            hr = client->Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                kBufferDuration, 0, &pcmFmt, nullptr);
-            if (SUCCEEDED(hr)) {
-                CoTaskMemFree(mixFmt);
-                mixFmt = reinterpret_cast<WAVEFORMATEX*>(CoTaskMemAlloc(sizeof(WAVEFORMATEX)));
-                if (mixFmt) {
-                    std::memcpy(mixFmt, &pcmFmt, sizeof(WAVEFORMATEX));
-                }
+    // 1. Try Windows default Multimedia / Console endpoint first (full Stereo 48kHz).
+    // 2. If suspended (e.g., Bluetooth A2DP temporarily locked out by Hands-Free HFP returning 0x88890008),
+    //    seamlessly fall back to eCommunications (the active Bluetooth Hands-Free headset!) or any
+    //    other working active eRender WASAPI endpoint — and automatically hot-swap back once A2DP recovers!
+    const ERole roles[] = { eMultimedia, eConsole, eCommunications };
+    std::vector<std::wstring> triedIds;
+    for (int rIdx = 0; rIdx < 3 && !client; ++rIdx) {
+        IMMDevice* cand = nullptr;
+        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, roles[rIdx], &cand)) || !cand) continue;
+        std::wstring cid = get_device_id_w(cand);
+        if (rIdx == 0) primaryDefaultId = cid;
+        bool alreadyTried = std::find(triedIds.begin(), triedIds.end(), cid) != triedIds.end();
+        if (!alreadyTried) {
+            triedIds.push_back(cid);
+            HRESULT initHr = S_OK;
+            if (try_init_wasapi_device(cand, &client, &mixFmt, &initHr)) {
+                device = cand;
+                activeDeviceId = cid;
+                activeDeviceName = get_device_friendly_name_utf8(cand);
+                usingPrimaryDefault = (rIdx == 0);
+                break;
+            } else {
+                std::string cname = get_device_friendly_name_utf8(cand);
+                spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO",
+                    "WASAPI role=%d ('%s') Initialize failed: hr=0x%08lX (trying next active endpoint)",
+                    rIdx, cname.c_str(), (unsigned long)initHr);
             }
         }
-        if (FAILED(hr) || !mixFmt) {
-            spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI IAudioClient::Initialize failed: hr=0x%08lX",
-                (unsigned long)hr);
-            cleanup();
-            return false;
+        cand->Release();
+    }
+
+    // 3. If all default roles failed, enumerate all active eRender endpoints and pick the first healthy one.
+    if (!client) {
+        IMMDeviceCollection* col = nullptr;
+        if (SUCCEEDED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && col) {
+            UINT cnt = 0;
+            col->GetCount(&cnt);
+            for (UINT i = 0; i < cnt && !client; ++i) {
+                IMMDevice* cand = nullptr;
+                if (FAILED(col->Item(i, &cand)) || !cand) continue;
+                std::wstring cid = get_device_id_w(cand);
+                bool alreadyTried = std::find(triedIds.begin(), triedIds.end(), cid) != triedIds.end();
+                if (!alreadyTried) {
+                    triedIds.push_back(cid);
+                    HRESULT initHr = S_OK;
+                    if (try_init_wasapi_device(cand, &client, &mixFmt, &initHr)) {
+                        device = cand;
+                        activeDeviceId = cid;
+                        activeDeviceName = get_device_friendly_name_utf8(cand);
+                        usingPrimaryDefault = false;
+                        break;
+                    }
+                }
+                cand->Release();
+            }
+            col->Release();
         }
+    }
+
+    if (!client || !mixFmt) {
+        spidey_buglog_write(SPIDEY_LOG_WARN, "AUDIO", "WASAPI: no active render endpoint could be initialized.");
+        cleanup();
+        return false;
     }
 
     const bool finalUseFloat = is_float_format(mixFmt);
@@ -460,28 +597,58 @@ static bool run_wasapi_session() {
     g_backend_name.store("WASAPI-DSP");
     g_device_active.store(true);
 
-    printf("[SpideyAudio] Native Windows WASAPI Shared Mode + Lock-Free Studio DSP ACTIVE: %uHz %uch %s (buf=%u frames)\n",
-        outRate, outCh, finalUseFloat ? "float32" : "pcm16", bufferFrames);
+    printf("[SpideyAudio] Native Windows WASAPI Shared Mode + Lock-Free Studio DSP ACTIVE: '%s' %uHz %uch %s (buf=%u frames, primary=%d)\n",
+        activeDeviceName.c_str(), outRate, outCh, finalUseFloat ? "float32" : "pcm16", bufferFrames, usingPrimaryDefault ? 1 : 0);
     fflush(stdout);
     spidey_buglog_write(SPIDEY_LOG_INFO, "AUDIO",
-        "Native Windows WASAPI Shared Mode + Lock-Free Studio DSP ACTIVE: %uHz %uch %s (buf=%u frames)",
-        outRate, outCh, finalUseFloat ? "float32" : "pcm16", bufferFrames);
+        "Native Windows WASAPI Shared Mode + Lock-Free Studio DSP ACTIVE: '%s' %uHz %uch %s (buf=%u frames, primary=%d)",
+        activeDeviceName.c_str(), outRate, outCh, finalUseFloat ? "float32" : "pcm16", bufferFrames, usingPrimaryDefault ? 1 : 0);
 
     std::vector<float> stereoTmp;
     stereoTmp.reserve(static_cast<size_t>(bufferFrames) * 2);
     bool deviceInvalidated = false;
+    DWORD lastDefaultCheckMs = GetTickCount();
 
     while (g_audio_running.load(std::memory_order_relaxed)) {
         UINT32 padding = 0;
         hr = client->GetCurrentPadding(&padding);
         if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
-            spidey_buglog_write(SPIDEY_LOG_INFO, "AUDIO", "WASAPI default device changed (hr=0x%08lX), reconnecting...", (unsigned long)hr);
+            spidey_buglog_write(SPIDEY_LOG_INFO, "AUDIO", "WASAPI active device invalidated (hr=0x%08lX), reconnecting...", (unsigned long)hr);
             deviceInvalidated = true;
             break;
         }
         if (FAILED(hr)) {
             Sleep(4);
             continue;
+        }
+
+        // Every 2 seconds, check if Windows' default output device changed OR if primary Bluetooth A2DP recovered.
+        DWORD nowMs = GetTickCount();
+        if (static_cast<DWORD>(nowMs - lastDefaultCheckMs) >= 2000u) {
+            lastDefaultCheckMs = nowMs;
+            IMMDevice* defDev = nullptr;
+            if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &defDev)) && defDev) {
+                std::wstring defId = get_device_id_w(defDev);
+                bool shouldSwap = false;
+                if (!defId.empty() && defId != activeDeviceId) {
+                    // Only hot-swap if the new default endpoint is actually ready (DevicePeriod > 0),
+                    // preventing audio drops while Bluetooth A2DP is still negotiating or in Hands-Free mode.
+                    IAudioClient* probeClient = nullptr;
+                    if (SUCCEEDED(defDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&probeClient))) && probeClient) {
+                        REFERENCE_TIME dp = 0, mp = 0;
+                        if (SUCCEEDED(probeClient->GetDevicePeriod(&dp, &mp)) && dp > 0) {
+                            shouldSwap = true;
+                        }
+                        probeClient->Release();
+                    }
+                }
+                defDev->Release();
+                if (shouldSwap) {
+                    spidey_buglog_write(SPIDEY_LOG_INFO, "AUDIO", "WASAPI primary default endpoint changed/recovered, hot-swapping...");
+                    deviceInvalidated = true;
+                    break;
+                }
+            }
         }
 
         UINT32 avail = (bufferFrames > padding) ? (bufferFrames - padding) : 0;
@@ -500,21 +667,33 @@ static bool run_wasapi_session() {
                     float* fdst = reinterpret_cast<float*>(dst);
                     if (outCh == 2) {
                         std::memcpy(fdst, stereoTmp.data(), static_cast<size_t>(avail) * 2 * sizeof(float));
+                    } else if (outCh == 1) {
+                        for (UINT32 i = 0; i < avail; ++i) {
+                            fdst[i] = 0.5f * (stereoTmp[i * 2 + 0] + stereoTmp[i * 2 + 1]);
+                        }
                     } else {
                         std::memset(fdst, 0, static_cast<size_t>(avail) * outCh * sizeof(float));
                         for (UINT32 i = 0; i < avail; ++i) {
                             fdst[i * outCh + 0] = stereoTmp[i * 2 + 0];
-                            if (outCh > 1) fdst[i * outCh + 1] = stereoTmp[i * 2 + 1];
+                            fdst[i * outCh + 1] = stereoTmp[i * 2 + 1];
                         }
                     }
                 } else {
                     int16_t* idst = reinterpret_cast<int16_t*>(dst);
-                    std::memset(idst, 0, static_cast<size_t>(avail) * outCh * sizeof(int16_t));
-                    for (UINT32 i = 0; i < avail; ++i) {
-                        int32_t sl = static_cast<int32_t>(std::lround(stereoTmp[i * 2 + 0] * 32767.0f));
-                        int32_t sr = static_cast<int32_t>(std::lround(stereoTmp[i * 2 + 1] * 32767.0f));
-                        idst[i * outCh + 0] = static_cast<int16_t>(std::clamp(sl, -32768, 32767));
-                        if (outCh > 1) idst[i * outCh + 1] = static_cast<int16_t>(std::clamp(sr, -32768, 32767));
+                    if (outCh == 1) {
+                        for (UINT32 i = 0; i < avail; ++i) {
+                            float m = 0.5f * (stereoTmp[i * 2 + 0] + stereoTmp[i * 2 + 1]);
+                            int32_t sm = static_cast<int32_t>(std::lround(m * 32767.0f));
+                            idst[i] = static_cast<int16_t>(std::clamp(sm, -32768, 32767));
+                        }
+                    } else {
+                        std::memset(idst, 0, static_cast<size_t>(avail) * outCh * sizeof(int16_t));
+                        for (UINT32 i = 0; i < avail; ++i) {
+                            int32_t sl = static_cast<int32_t>(std::lround(stereoTmp[i * 2 + 0] * 32767.0f));
+                            int32_t sr = static_cast<int32_t>(std::lround(stereoTmp[i * 2 + 1] * 32767.0f));
+                            idst[i * outCh + 0] = static_cast<int16_t>(std::clamp(sl, -32768, 32767));
+                            idst[i * outCh + 1] = static_cast<int16_t>(std::clamp(sr, -32768, 32767));
+                        }
                     }
                 }
                 render->ReleaseBuffer(avail, 0);
