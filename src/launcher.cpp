@@ -530,15 +530,19 @@ static int run_command_logged(const std::string& cmd) {
 static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_launch) {
     if (run_compile) {
         if (g_bcfg.build_dir.empty()) {
-            add_log("[ERROR] No build folder selected. Click \"Select Build Folder...\" and choose the folder where CMake configured this project.");
-            show_toast("Select a CMake build folder first", 3.5f);
+            add_log("[ERROR] No build folder selected. Click \"Select Build Folder...\" and choose where CMake should build the project.");
+            show_toast("Select a build folder first", 3.5f);
             g_active_tab = TAB_BUILD;
             return;
         }
-        if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
+        // An unconfigured folder is fine as long as this is a source checkout:
+        // the pipeline configures CMake into it before building. Without the
+        // source tree (e.g. installed copy) we can only build from an already
+        // configured CMake build directory.
+        if (!spidey_is_cmake_build_dir(g_bcfg.build_dir) && !safe_exists(fs::path(kProjectRoot) / "CMakeLists.txt")) {
             add_log("[ERROR] Build folder is not a configured CMake build directory (CMakeCache.txt missing): " + g_bcfg.build_dir);
-            add_log("[HINT] Configure it once with: cmake -S <source folder> -B \"" + g_bcfg.build_dir + "\"");
-            show_toast("Not a configured CMake build folder", 3.5f);
+            add_log("[HINT] Rebuilding requires the VenomProject source tree (CMakeLists.txt, src/ and sibling rt64/N64ModernRuntime/N64Recomp-src checkouts).");
+            show_toast("Build folder needs a configured CMake build", 4.0f);
             g_active_tab = TAB_BUILD;
             return;
         }
@@ -597,6 +601,20 @@ static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_la
         g_progress = 0.55f;
 
         if (run_compile) {
+            if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
+                g_status = "Configuring CMake build folder...";
+                std::error_code ec;
+                fs::create_directories(g_bcfg.build_dir, ec);
+                add_log("[RUN] Build folder is not configured yet - running CMake configure...");
+                int cc = run_command_logged("cmake -S \"" + kProjectRoot + "\" -B \"" + g_bcfg.build_dir + "\"");
+                if (cc != 0) {
+                    add_log("[ERROR] CMake configure failed with code " + std::to_string(cc) + ".");
+                    g_status = "Configure Failed";
+                    g_busy = false;
+                    return;
+                }
+                add_log("[OK] CMake configured build folder: " + g_bcfg.build_dir);
+            }
             g_status = "Building SpideyHDRecomp Release + RT64...";
             int bc = run_command_logged("cmake --build \"" + g_bcfg.build_dir + "\" --target SpideyHDRecomp --config Release -- /m");
             if (bc != 0) {
@@ -1606,11 +1624,15 @@ static void draw_page_build() {
 
     char build_buf[512]; strncpy_s(build_buf, g_bcfg.build_dir.c_str(), sizeof(build_buf) - 1);
     if (g_bcfg.build_dir.empty()) {
-        ImGui::TextDisabled("Build Folder (CMake build directory - none selected)");
+        ImGui::TextDisabled("Build Folder (where CMake configures & builds - none selected)");
     } else if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Build Folder (missing CMakeCache.txt - not a configured build directory)");
+        if (safe_exists(fs::path(kProjectRoot) / "CMakeLists.txt")) {
+            ImGui::TextDisabled("Build Folder (new/empty folder - will be configured automatically on rebuild)");
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Build Folder (missing CMakeCache.txt - pick a configured build folder)");
+        }
     } else {
-        ImGui::TextDisabled("Build Folder (CMake build directory)");
+        ImGui::TextDisabled("Build Folder (configured CMake build directory)");
     }
     ImGui::SetNextItemWidth(avail_w - 205.0f);
     if (ImGui::InputTextWithHint("##builddir", "Choose the folder where CMake configured the project...", build_buf, sizeof(build_buf))) {
