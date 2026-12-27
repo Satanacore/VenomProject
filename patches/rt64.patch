@@ -1456,13 +1456,13 @@ index 0000000..15880a1
 --- /dev/null
 +++ b/src/contrib/fidelityfx_sdk_v24/docs/techniques/super-resolution-ml.md
 @@ -0,0 +1,369 @@
-+∩╗┐∩╗┐<!-- @page page_techniques_super-resolution-ml AMD FSRΓäó Upscaling 4.1.2 -->
++﻿﻿<!-- @page page_techniques_super-resolution-ml AMD FSR™ Upscaling 4.1.2 -->
 +
-+<h1>AMD FSRΓäó Upscaling 4.1.2</h1>
++<h1>AMD FSR™ Upscaling 4.1.2</h1>
 +
 +![Screenshot](media/super-resolution-ml/fsr4-sample.jpg "A screenshot showcasing the final output of the effect")
 +
-+AMD FSRΓäó Upscaling 4 is an advanced upscaling solution that leverages state-of-the-art machine learning algorithms to generate high-quality, high-resolution frames from lower-resolution inputs.
++AMD FSR™ Upscaling 4 is an advanced upscaling solution that leverages state-of-the-art machine learning algorithms to generate high-quality, high-resolution frames from lower-resolution inputs.
 +
 +<h2>Table of contents</h2>
 +
@@ -1495,24 +1495,24 @@ index 0000000..15880a1
 +
 +<h2>Introduction</h2>
 +
-+**AMD FSRΓäó Upscaling 4** (or **AMD FSRΓäó 4** for short) is a cutting-edge upscaling technique for games that leverages machine learning to upscale lower-resolution frames to higher resolutions. The algorithm reconstructs detail and improves image quality by analyzing temporal and spatial information from multiple frames. This approach helps developers achieve higher perceived resolution and visual fidelity without a significant performance cost, making it suitable for real-time applications where both quality and efficiency are important.
++**AMD FSR™ Upscaling 4** (or **AMD FSR™ 4** for short) is a cutting-edge upscaling technique for games that leverages machine learning to upscale lower-resolution frames to higher resolutions. The algorithm reconstructs detail and improves image quality by analyzing temporal and spatial information from multiple frames. This approach helps developers achieve higher perceived resolution and visual fidelity without a significant performance cost, making it suitable for real-time applications where both quality and efficiency are important.
 +
 +<h2>Shading language requirements</h2>
 +
 +- `HLSL`
-+  - `CS_6_6` for `DirectX┬« 12`
-+  - `SPIR-V Target: universal 1.5` for `Vulkan┬«`
++  - `CS_6_6` for `DirectX® 12`
++  - `SPIR-V Target: universal 1.5` for `Vulkan®`
 +
 +<h2>Integration guidelines</h2>
 +
-+AMD FSRΓäó Upscaling 4 requires integration using the [AMD FSRΓäó API](../getting-started/ffx-api.md) and use of the signed binary distribution.
++AMD FSR™ Upscaling 4 requires integration using the [AMD FSR™ API](../getting-started/ffx-api.md) and use of the signed binary distribution.
 +
-+For general integration guidelines please refer to [AMD FidelityFXΓäó Super Resolution 3](super-resolution-upscaler.md) documentation. The following are specific recommendations for AMD FSRΓäó Upscaling 4.
++For general integration guidelines please refer to [AMD FidelityFX™ Super Resolution 3](super-resolution-upscaler.md) documentation. The following are specific recommendations for AMD FSR™ Upscaling 4.
 +
-+As stated in the [Input resources](#input-resources) section, it's important to make sure the input color given to AMD FSRΓäó Upscaling is in LINEAR COLORSPACE. In cases where this is not possible, the AMD FSRΓäó API allows the [`FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE`](../../upscalers/include/ffx_upscale.h#L57) flag to be set at context creation time. Image quality might be improved in these scenarios.
++As stated in the [Input resources](#input-resources) section, it's important to make sure the input color given to AMD FSR™ Upscaling is in LINEAR COLORSPACE. In cases where this is not possible, the AMD FSR™ API allows the [`FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE`](../../upscalers/include/ffx_upscale.h#L57) flag to be set at context creation time. Image quality might be improved in these scenarios.
 +
 +<h3>Scaling modes</h3>
-+For the convenience of end users, the AMD FSRΓäó API provides a number of preset scaling ratios which are named.
++For the convenience of end users, the AMD FSR™ API provides a number of preset scaling ratios which are named.
 +
 +| Quality           | Per-dimension scaling factor |
 +|-------------------|------------------------------|
@@ -1522,13 +1522,13 @@ index 0000000..15880a1
 +| Performance       | 2.0x                         |
 +| Ultra performance | 3.0x                         |
 +
-+We strongly recommend that applications adopt consistent naming and scaling ratios in their user interface. This is to ensure that user experience is consistent for your application's users who may have experience of other applications using AMD FSRΓäó Upscaling.
++We strongly recommend that applications adopt consistent naming and scaling ratios in their user interface. This is to ensure that user experience is consistent for your application's users who may have experience of other applications using AMD FSR™ Upscaling.
 +
 +<h3>Performance</h3>
-+Depending on your target hardware and operating configuration AMD FSRΓäó Upscaling will operate at different performance levels. Below you can find reference performance numbers for running FSR4 in performance mode for recommended target resolution. Upscaling from a lower resolution is slightly faster than upscaling from a higher one, but performance is mostly bound by the target resolution AMD FSRΓäó Upscaling upscales to.
++Depending on your target hardware and operating configuration AMD FSR™ Upscaling will operate at different performance levels. Below you can find reference performance numbers for running FSR4 in performance mode for recommended target resolution. Upscaling from a lower resolution is slightly faster than upscaling from a higher one, but performance is mostly bound by the target resolution AMD FSR™ Upscaling upscales to.
 +Performance numbers are measured with RCAS sharpening disabled and peak GPU clocks.
 +
-+| AMD RadeonΓäó GPU        | ML Model  | Target Resolution | Microseconds (us)|
++| AMD Radeon™ GPU        | ML Model  | Target Resolution | Microseconds (us)|
 +| ---------------------- | --------- | ----------------- | ---------------- |
 +| AMD Radeon RX 9070 XT  | Full FP8  | 3840x2160         |  1316us          |
 +| AMD Radeon RX 9070 XT  | Full FP8  | 1920x1080         |   352us          |
@@ -1542,10 +1542,10 @@ index 0000000..15880a1
 +| AMD Radeon RX 6600     | Full INT8 | 1920x1080         |  2183us          |
 +| AMD Radeon RX 6500 XT  | Full INT8 | 1920x1080         |  3130us          |
 +
-+In addition to discrete AMD RadeonΓäó GPUs, AMD FSRΓäó Upscaling supports selected AMD RyzenΓäó processors with integrated graphics through optimized INT8 ML models. Model selection is automatic and based on the target hardware. More capable integrated GPUs of the AMD RyzenΓäó AI Max 300 and 400 Series ("Strix Halo", "Gorgon Halo") run the original INT8 model, while more constrained integrated graphics run a highly optimized INT8 model tuned to preserve performance.
++In addition to discrete AMD Radeon™ GPUs, AMD FSR™ Upscaling supports selected AMD Ryzen™ processors with integrated graphics through optimized INT8 ML models. Model selection is automatic and based on the target hardware. More capable integrated GPUs of the AMD Ryzen™ AI Max 300 and 400 Series ("Strix Halo", "Gorgon Halo") run the original INT8 model, while more constrained integrated graphics run a highly optimized INT8 model tuned to preserve performance.
 +Because integrated GPUs share system memory instead of using dedicated VRAM, APU upscaling performance may be affected by system memory bandwidth. Performance also depends on the APU's power and thermal configuration, so actual results on a given platform may vary.
 +
-+| AMD RyzenΓäó APU                        | System Memory | ML Model         | Target Resolution | Microseconds (us)|
++| AMD Ryzen™ APU                        | System Memory | ML Model         | Target Resolution | Microseconds (us)|
 +| ------------------------------------- | ------------- | ---------------- | ----------------- | ---------------- |
 +| AMD Ryzen AI MAX+ 395 w/ Radeon 8060S | LPDDR5X-8000  | Full INT8        | 2560x1440         |  3022us          |
 +| AMD Ryzen AI MAX+ 395 w/ Radeon 8060S | LPDDR5X-8000  | Full INT8        | 1920x1080         |  1668us          |
@@ -1557,7 +1557,7 @@ index 0000000..15880a1
 +| AMD Ryzen Z2 A                        | LPDDR5-6400   | Lightweight INT8 | 1920x1080         |  5620us          |
 +
 +<h3>Memory requirements</h3>
-+Using AMD FSRΓäó Upscaling requires some additional GPU local memory to be allocated for consumption by the GPU. When using the AMD FSRΓäó API, this memory is allocated when the AMD FSRΓäó Upscaling context is created, and is done so via the series of callbacks which comprise the backend interface. This memory is used to store intermediate surfaces which are computed by the AMD FSRΓäó Upscaling algorithm as well as surfaces which are persistent across many frames of the application. The table below includes the amount of memory used by AMD FSRΓäó Upscaling under various operating conditions.
++Using AMD FSR™ Upscaling requires some additional GPU local memory to be allocated for consumption by the GPU. When using the AMD FSR™ API, this memory is allocated when the AMD FSR™ Upscaling context is created, and is done so via the series of callbacks which comprise the backend interface. This memory is used to store intermediate surfaces which are computed by the AMD FSR™ Upscaling algorithm as well as surfaces which are persistent across many frames of the application. The table below includes the amount of memory used by AMD FSR™ Upscaling under various operating conditions.
 +
 +| Resolution | Working set (MB) |
 +| -----------|------------------|
@@ -1568,9 +1568,9 @@ index 0000000..15880a1
 +Figures are approximations, rounded to nearest MB using an RX 9070XT GPU, and are subject to change. These do not change significantly between GPUs.
 +
 +
-+An application can get the amount of GPU local memory required by AMD FSRΓäó Upscaling after context creation by calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with the valid context and [`ffxQueryDescUpscaleGetGPUMemoryUsage`](../../upscalers/include/ffx_upscale.h#L186).
++An application can get the amount of GPU local memory required by AMD FSR™ Upscaling after context creation by calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with the valid context and [`ffxQueryDescUpscaleGetGPUMemoryUsage`](../../upscalers/include/ffx_upscale.h#L186).
 +
-+An application can get the GPU local memory required by the default AMD FSRΓäó Upscaling version before context creation by calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with `NULL` context and filling out [`ffxQueryDescUpscaleGetGPUMemoryUsageV2`](../../upscalers/include/ffx_upscale.h#L193). To get the memory requirement info for a different upscaler version, additionally link [`ffxOverrideVersion`](../../api/include/ffx_api.h#L101). 
++An application can get the GPU local memory required by the default AMD FSR™ Upscaling version before context creation by calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with `NULL` context and filling out [`ffxQueryDescUpscaleGetGPUMemoryUsageV2`](../../upscalers/include/ffx_upscale.h#L193). To get the memory requirement info for a different upscaler version, additionally link [`ffxOverrideVersion`](../../api/include/ffx_api.h#L101). 
 +
 +See code examples of how to call [Query](../getting-started/ffx-api.md#query).
 +
@@ -1579,24 +1579,24 @@ index 0000000..15880a1
 +As of SDK 2.1 it is necessary to create and fill in a [`ffxCreateContextDescUpscaleVersion`](../../upscalers/include/ffx_upscale.h#L222), setting the [`version`](../../upscalers/include/ffx_upscale.h#L225) field to [`FFX_UPSCALER_VERSION`](../../upscalers/include/ffx_upscale.h#L36) and link this in the header.pNext field of the above [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. This is used to ensure compatibility between different versions of the API.
 +
 +<h3>Input resources</h3>
-+The following table enumerates the core set of inputs required by AMD FSRΓäó Upscaling.
++The following table enumerates the core set of inputs required by AMD FSR™ Upscaling.
 +
-+The resolution column indicates if the data should be at 'rendered' resolution or 'presentation' resolution. 'Rendered' resolution indicates that the resource should match the resolution at which the application is performing its rendering. Conversely, 'presentation' indicates that the resolution of the target should match that which is to be presented to the user. All resources are from the current rendered frame. DirectX┬« 12 applications should transition every input resource to `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE` before calling [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87). Vulkan┬« applications should transition those images to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
++The resolution column indicates if the data should be at 'rendered' resolution or 'presentation' resolution. 'Rendered' resolution indicates that the resource should match the resolution at which the application is performing its rendering. Conversely, 'presentation' indicates that the resolution of the target should match that which is to be presented to the user. All resources are from the current rendered frame. DirectX® 12 applications should transition every input resource to `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE` before calling [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87). Vulkan® applications should transition those images to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
 +
 +| Name            | Resolution                   |  Format                            | Type      | Notes                                          |
 +| ----------------|------------------------------|------------------------------------|-----------|------------------------------------------------|
 +| Color buffer    | Render                       | `APPLICATION SPECIFIED`            | Texture   | The render resolution color buffer for the current frame provided by the application. The contents of the color buffer should always be in Linear Colorspace, in the case where this is not possible, then the [`FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE`](../../upscalers/include/ffx_upscale.h#L57) flag should be set in  the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. |
-+| Depth buffer    | Render                       | `APPLICATION SPECIFIED (1x FLOAT)` | Texture   | The render resolution depth buffer for the current frame provided by the application. The data should be provided as a single floating point value, the precision of which is under the application's control. The configuration of the depth should be communicated to AMD FSRΓäó Upscaling via the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. You should set the [`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`](../../upscalers/include/ffx_upscale.h#L52) flag if your depth buffer is inverted (that is [1..0] range). |
-+| Motion vectors  | Render or presentation       | `APPLICATION SPECIFIED (2x FLOAT)` | Texture   | The 2D motion vectors for the current frame provided by the application in **[<-width, -height> ... <width, height>]** range. If your application renders motion vectors with a different range, you may use the [`motionVectorScale`](../../upscalers/include/ffx_upscale.h#L99) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to adjust them to match the expected range for AMD FSRΓäó Upscaling. Internally, AMD FSRΓäó Upscaling uses 16-bit quantities to represent motion vectors in many cases, which means that while motion vectors with greater precision can be provided, AMD FSRΓäó Upscaling will not benefit from the increased precision. The resolution of the motion vector buffer should be equal to the render resolution, unless the [`FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS`](../../upscalers/include/ffx_upscale.h#L50) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure, in which case it should be equal to the presentation resolution. |
++| Depth buffer    | Render                       | `APPLICATION SPECIFIED (1x FLOAT)` | Texture   | The render resolution depth buffer for the current frame provided by the application. The data should be provided as a single floating point value, the precision of which is under the application's control. The configuration of the depth should be communicated to AMD FSR™ Upscaling via the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. You should set the [`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`](../../upscalers/include/ffx_upscale.h#L52) flag if your depth buffer is inverted (that is [1..0] range). |
++| Motion vectors  | Render or presentation       | `APPLICATION SPECIFIED (2x FLOAT)` | Texture   | The 2D motion vectors for the current frame provided by the application in **[<-width, -height> ... <width, height>]** range. If your application renders motion vectors with a different range, you may use the [`motionVectorScale`](../../upscalers/include/ffx_upscale.h#L99) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to adjust them to match the expected range for AMD FSR™ Upscaling. Internally, AMD FSR™ Upscaling uses 16-bit quantities to represent motion vectors in many cases, which means that while motion vectors with greater precision can be provided, AMD FSR™ Upscaling will not benefit from the increased precision. The resolution of the motion vector buffer should be equal to the render resolution, unless the [`FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS`](../../upscalers/include/ffx_upscale.h#L50) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure, in which case it should be equal to the presentation resolution. |
 +| Exposure        | 1x1                          | `R32_FLOAT`                        | Texture   | A 1x1 texture containing the exposure value computed for the current frame. This resource is optional, and may be omitted if the [`FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`](../../upscalers/include/ffx_upscale.h#L54) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure.  |
 +
 +All inputs that are provided at Render Resolution, except for motion vectors, should be rendered with jitter. Motion vectors should not have jitter applied, unless the `FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION` flag is present.
 +
 +<h3>Depth buffer configurations</h3>
 +
-+It is strongly recommended that an inverted depth buffer is used with AMD FSRΓäó Upscaling. However, alternative depth buffer configurations are supported. An application should inform the AMD FSRΓäó API of its depth buffer configuration by setting the appropriate flags during the creation of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77). The table below contains the appropriate flags.
++It is strongly recommended that an inverted depth buffer is used with AMD FSR™ Upscaling. However, alternative depth buffer configurations are supported. An application should inform the AMD FSR™ API of its depth buffer configuration by setting the appropriate flags during the creation of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77). The table below contains the appropriate flags.
 +
-+| AMD FSRΓäó Upscaling flag                         | Note                                                                                       |
++| AMD FSR™ Upscaling flag                         | Note                                                                                       |
 +|----------------------------------|--------------------------------------------------------------------------------------------|
 +| [`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`](../../upscalers/include/ffx_upscale.h#L52) | A bit indicating that the input depth buffer data provided is inverted [max..0].           |
 +| [`FFX_UPSCALE_ENABLE_DEPTH_INFINITE`](../../upscalers/include/ffx_upscale.h#L53) | A bit indicating that the input depth buffer data provided is using an infinite far plane. |
@@ -1606,45 +1606,45 @@ index 0000000..15880a1
 +
 +<h4>Space</h4>
 +
-+A key part of a temporal algorithm (be it antialiasing or upscaling) is the provision of motion vectors. AMD FSRΓäó Upscaling accepts motion vectors in 2D which encode the motion from a pixel in the current frame to the position of that same pixel in the previous frame. AMD FSRΓäó Upscaling expects that motion vectors are provided by the application in [**<-width, -height>**..**<width, height>**] range; this matches screenspace. For example, a motion vector for a pixel in the upper-left corner of the screen with a value of **<width, height>** would represent a motion that traversed the full width and height of the input surfaces, originating from the bottom-right corner.
++A key part of a temporal algorithm (be it antialiasing or upscaling) is the provision of motion vectors. AMD FSR™ Upscaling accepts motion vectors in 2D which encode the motion from a pixel in the current frame to the position of that same pixel in the previous frame. AMD FSR™ Upscaling expects that motion vectors are provided by the application in [**<-width, -height>**..**<width, height>**] range; this matches screenspace. For example, a motion vector for a pixel in the upper-left corner of the screen with a value of **<width, height>** would represent a motion that traversed the full width and height of the input surfaces, originating from the bottom-right corner.
 +
 +![alt text](media/super-resolution-temporal/motion-vectors.svg "A diagram showing a 2D motion vector.")
 +
-+If your application computes motion vectors in another space - for example normalized device coordinate space - then you may use the [`motionVectorScale`](../../upscalers/include/ffx_upscale.h#L99) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to instruct AMD FSRΓäó Upscaling to adjust them to match the expected range for AMD FSRΓäó Upscaling. The code examples below illustrate how motion vectors may be scaled to screen space. The example HLSL and C++ code below illustrates how NDC-space motion vectors can be scaled using the AMD FSRΓäó Upscaling host API.
++If your application computes motion vectors in another space - for example normalized device coordinate space - then you may use the [`motionVectorScale`](../../upscalers/include/ffx_upscale.h#L99) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to instruct AMD FSR™ Upscaling to adjust them to match the expected range for AMD FSR™ Upscaling. The code examples below illustrate how motion vectors may be scaled to screen space. The example HLSL and C++ code below illustrates how NDC-space motion vectors can be scaled using the AMD FSR™ Upscaling host API.
 +
 +```HLSL
 +// GPU: Example of application NDC motion vector computation
 +float2 motionVector = (previousPosition.xy / previousPosition.w) - (currentPosition.xy / currentPosition.w);
 +
-+// CPU: Matching AMD FSRΓäó Upscaling motionVectorScale configuration
++// CPU: Matching AMD FSR™ Upscaling motionVectorScale configuration
 +dispatchParameters.motionVectorScale.x = (float)renderWidth;
 +dispatchParameters.motionVectorScale.y = (float)renderHeight;
 +```
 +
 +<h4>Precision & resolution </h4>
 +
-+Internally, AMD FSRΓäó Upscaling uses 16-bit quantities to represent motion vectors in many cases, which means that while motion vectors with greater precision can be provided, AMD FSRΓäó Upscaling will not currently benefit from the increased precision. The resolution of the motion vector buffer should be equal to the render resolution, unless the [`FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS`](../../upscalers/include/ffx_upscale.h#L50) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure when creating the [`ffxContext`](../../api/include/ffx_api.h#L45), in which case it should be equal to the presentation resolution.
++Internally, AMD FSR™ Upscaling uses 16-bit quantities to represent motion vectors in many cases, which means that while motion vectors with greater precision can be provided, AMD FSR™ Upscaling will not currently benefit from the increased precision. The resolution of the motion vector buffer should be equal to the render resolution, unless the [`FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS`](../../upscalers/include/ffx_upscale.h#L50) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure when creating the [`ffxContext`](../../api/include/ffx_api.h#L45), in which case it should be equal to the presentation resolution.
 +
 +<h4>Coverage</h4>
 +
-+AMD FSRΓäó Upscaling will perform better quality upscaling when more objects provide their motion vectors. It is therefore advised that all opaque, alpha-tested and alpha-blended objects should write their motion vectors for all covered pixels. If vertex shader effects are applied - such as scrolling UVs - these calculations should also be factored into the calculation of motion for the best results.
++AMD FSR™ Upscaling will perform better quality upscaling when more objects provide their motion vectors. It is therefore advised that all opaque, alpha-tested and alpha-blended objects should write their motion vectors for all covered pixels. If vertex shader effects are applied - such as scrolling UVs - these calculations should also be factored into the calculation of motion for the best results.
 +
 +<h3>Optional resources</h3>
 +
-+FSR4 no longer requires the title to generate either a Reactive mask or a Transparency and Composition mask, though they may still be provided to FSR4. To make it easier to integrate FSR4 in titles that also wish to offer earlier versions of AMD FidelityFXΓäó Super Resolution as options a new [`ffxQuery`](../../api/include/ffx_api.h#L152) has been added. By using [`ffxQueryDescUpscaleGetResourceRequirements`](../../upscalers/include/ffx_upscale.h#L214) as the query structure, specifying [`FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS`](../../upscalers/include/ffx_upscale.h#L213) as the query identifier, the caller will receive a bitmap specifying which resources defined in [`FfxApiQueryResourceIdentifiers`](../../upscalers/include/ffx_upscale.h#L203) are required and one for resources that are optional. This allows the caller to identify when the additional work to generate the masks should be performed and when it can be omitted, thereby reducing the performance overhead for FSR4. Calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with valid `context` for this query structure will return the resource requirement info for the passed context version. To get the resource requirement info for a different upscaler version or before upscaler context creation, call [`ffxQuery`](../../api/include/ffx_api.h#L152) with `NULL` context and link a [`ffxOverrideVersion`](../../api/include/ffx_api.h#L101) and backend creation struct (`ffxCreateBackendDX12Desc`). See code examples of how to call [Query](../getting-started/ffx-api.md#query).
++FSR4 no longer requires the title to generate either a Reactive mask or a Transparency and Composition mask, though they may still be provided to FSR4. To make it easier to integrate FSR4 in titles that also wish to offer earlier versions of AMD FidelityFX™ Super Resolution as options a new [`ffxQuery`](../../api/include/ffx_api.h#L152) has been added. By using [`ffxQueryDescUpscaleGetResourceRequirements`](../../upscalers/include/ffx_upscale.h#L214) as the query structure, specifying [`FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS`](../../upscalers/include/ffx_upscale.h#L213) as the query identifier, the caller will receive a bitmap specifying which resources defined in [`FfxApiQueryResourceIdentifiers`](../../upscalers/include/ffx_upscale.h#L203) are required and one for resources that are optional. This allows the caller to identify when the additional work to generate the masks should be performed and when it can be omitted, thereby reducing the performance overhead for FSR4. Calling [`ffxQuery`](../../api/include/ffx_api.h#L152) with valid `context` for this query structure will return the resource requirement info for the passed context version. To get the resource requirement info for a different upscaler version or before upscaler context creation, call [`ffxQuery`](../../api/include/ffx_api.h#L152) with `NULL` context and link a [`ffxOverrideVersion`](../../api/include/ffx_api.h#L101) and backend creation struct (`ffxCreateBackendDX12Desc`). See code examples of how to call [Query](../getting-started/ffx-api.md#query).
 +
 +<h3>Exposure</h3>
 +
-+AMD FSRΓäó Upscaling provides two values which control the exposure used when performing upscaling. They are as follows:
++AMD FSR™ Upscaling provides two values which control the exposure used when performing upscaling. They are as follows:
 +
 +1. **Pre-exposure** a value by which we divide the input signal to get back to the original signal produced by the game before any packing into lower precision render targets.
 +2. **Exposure** a value which is multiplied against the result of the pre-exposed color value.
 +
-+The exposure value should match that which the application uses during any subsequent tonemapping passes performed by the application. This means AMD FSRΓäó Upscaling will operate consistently with what is likely to be visible in the final tonemapped image.
++The exposure value should match that which the application uses during any subsequent tonemapping passes performed by the application. This means AMD FSR™ Upscaling will operate consistently with what is likely to be visible in the final tonemapped image.
 +
-+> In various stages of the AMD FSRΓäó Upscaling algorithm described in this document, AMD FSRΓäó Upscaling will compute its own exposure value for internal use. It is worth noting that all outputs from AMD FSRΓäó Upscaling will have this internal tonemapping reversed before the final output is written. Meaning that AMD FSRΓäó Upscaling returns results in the same domain as the original input signal.
++> In various stages of the AMD FSR™ Upscaling algorithm described in this document, AMD FSR™ Upscaling will compute its own exposure value for internal use. It is worth noting that all outputs from AMD FSR™ Upscaling will have this internal tonemapping reversed before the final output is written. Meaning that AMD FSR™ Upscaling returns results in the same domain as the original input signal.
 +
-+Poorly selected exposure values can have a drastic impact on the final quality of AMD FSRΓäó Upscaling. Therefore, it is recommended that [`FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`](../../upscalers/include/ffx_upscale.h#L54) is used by the application, unless there is a particular reason not to. When [`FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`](../../upscalers/include/ffx_upscale.h#L54) is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure, the exposure calculation shown in the HLSL code below is used to compute the exposure value, which matches the exposure response of ISO 100 film stock.
++Poorly selected exposure values can have a drastic impact on the final quality of AMD FSR™ Upscaling. Therefore, it is recommended that [`FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`](../../upscalers/include/ffx_upscale.h#L54) is used by the application, unless there is a particular reason not to. When [`FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`](../../upscalers/include/ffx_upscale.h#L54) is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure, the exposure calculation shown in the HLSL code below is used to compute the exposure value, which matches the exposure response of ISO 100 film stock.
 +
 +```HLSL
 +float ComputeAutoExposureFromAverageLog(float averageLogLuminance)
@@ -1661,11 +1661,11 @@ index 0000000..15880a1
 +
 +<h3>Placement in the frame</h3>
 +
-+The primary goal of AMD FSRΓäó Upscaling is to improve application rendering performance by using a temporal upscaling algorithm relying on a number of inputs. Therefore, its placement in the pipeline is key to ensuring the right balance between the highest visual quality and great performance.
++The primary goal of AMD FSR™ Upscaling is to improve application rendering performance by using a temporal upscaling algorithm relying on a number of inputs. Therefore, its placement in the pipeline is key to ensuring the right balance between the highest visual quality and great performance.
 +
-+![alt text](media/super-resolution-ml/pipeline-placement.svg "A diagram showing the placement of temporal AMD FSRΓäó Upscaling in the wider rendering pipeline.")
++![alt text](media/super-resolution-ml/pipeline-placement.svg "A diagram showing the placement of temporal AMD FSR™ Upscaling in the wider rendering pipeline.")
 +
-+With any image upscaling approach it is important to understand how to place other image-space algorithms with respect to the upscaling algorithm. Placing these other image-space effects before the upscaling has the advantage that they run at a lower resolution, which of course confers a performance advantage onto the application. However, it may not be appropriate for some classes of image-space techniques. For example, many applications may introduce noise or grain into the final image, perhaps to simulate a physical camera. Doing so before an upscaler might cause the upscaler to amplify the noise, causing undesirable artifacts in the resulting upscaled image. The following table divides common real-time image-space techniques into two columns. 'Post processing A' contains all the techniques which typically would run before AMD FSRΓäó Upscaling, meaning they would all run at render resolution. Conversely, the 'Post processing B' column contains all the techniques which are recommended to run after AMD FSRΓäó Upscaling, meaning they would run at the larger, presentation resolution.
++With any image upscaling approach it is important to understand how to place other image-space algorithms with respect to the upscaling algorithm. Placing these other image-space effects before the upscaling has the advantage that they run at a lower resolution, which of course confers a performance advantage onto the application. However, it may not be appropriate for some classes of image-space techniques. For example, many applications may introduce noise or grain into the final image, perhaps to simulate a physical camera. Doing so before an upscaler might cause the upscaler to amplify the noise, causing undesirable artifacts in the resulting upscaled image. The following table divides common real-time image-space techniques into two columns. 'Post processing A' contains all the techniques which typically would run before AMD FSR™ Upscaling, meaning they would all run at render resolution. Conversely, the 'Post processing B' column contains all the techniques which are recommended to run after AMD FSR™ Upscaling, meaning they would run at the larger, presentation resolution.
 +
 +| Post processing A              | Post processing B    |
 +|--------------------------------|----------------------|
@@ -1681,11 +1681,11 @@ index 0000000..15880a1
 +
 +<h3>Temporal Antialiasing</h3>
 +
-+Temporal antialiasing (TAA) is a technique which uses the output of previous frames to construct a higher quality output from the current frame. As AMD FSRΓäó Upscaling has a similar goal - albeit with the additional goal of also increasing the resolution of the rendered image - there is no longer any need to include a separate TAA pass in your application.
++Temporal antialiasing (TAA) is a technique which uses the output of previous frames to construct a higher quality output from the current frame. As AMD FSR™ Upscaling has a similar goal - albeit with the additional goal of also increasing the resolution of the rendered image - there is no longer any need to include a separate TAA pass in your application.
 +
 +<h3>Camera jitter</h3>
 +
-+AMD FSRΓäó Upscaling relies on the application to apply sub-pixel jittering while rendering - this is typically included in the projection matrix of the camera. To make the application of camera jitter simple, the AMD FSRΓäó API provides a small set of utility functions which compute the sub-pixel jitter offset for a particular frame within a sequence of separate jitter offsets.
++AMD FSR™ Upscaling relies on the application to apply sub-pixel jittering while rendering - this is typically included in the projection matrix of the camera. To make the application of camera jitter simple, the AMD FSR™ API provides a small set of utility functions which compute the sub-pixel jitter offset for a particular frame within a sequence of separate jitter offsets.
 +
 +Internally, these functions implement a Halton[2,3] sequence [[Halton](#references)]. The goal of the Halton sequence is to provide spatially separated points, which cover the available space.
 +
@@ -1718,7 +1718,7 @@ index 0000000..15880a1
 +
 +Jitter should be applied to *all* rendering. This includes opaque, alpha transparent, and raytraced objects. For rasterized objects, the sub-pixel jittering values calculated by the [`ffxQueryDescUpscaleGetJitterOffset`](../../upscalers/include/ffx_upscale.h#L143) function can be applied to the camera projection matrix which is ultimately used to perform transformations during vertex shading. For raytraced rendering, the sub-pixel jitter should be applied to the ray's origin - often the camera's position.
 +
-+Whether you elect to use the recommended [`ffxQueryDescUpscaleGetJitterOffset`](../../upscalers/include/ffx_upscale.h#L143) query or your own sequence generator, you must set the [`jitterOffset`](../../upscalers/include/ffx_upscale.h#L98) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to inform AMD FSRΓäó Upscaling of the jitter offset that has been applied in order to render each frame. Moreover, if not using the recommended [`ffxQueryDescUpscaleGetJitterOffset`](../../upscalers/include/ffx_upscale.h#L143) query, care should be taken that your jitter sequence never generates a null vector; that is, a value of 0 in both the X and Y dimensions.
++Whether you elect to use the recommended [`ffxQueryDescUpscaleGetJitterOffset`](../../upscalers/include/ffx_upscale.h#L143) query or your own sequence generator, you must set the [`jitterOffset`](../../upscalers/include/ffx_upscale.h#L98) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to inform AMD FSR™ Upscaling of the jitter offset that has been applied in order to render each frame. Moreover, if not using the recommended [`ffxQueryDescUpscaleGetJitterOffset`](../../upscalers/include/ffx_upscale.h#L143) query, care should be taken that your jitter sequence never generates a null vector; that is, a value of 0 in both the X and Y dimensions.
 +
 +The table below shows the jitter sequence length for each of the default quality modes.
 +
@@ -1732,9 +1732,9 @@ index 0000000..15880a1
 +
 +<h3>Camera jump cuts</h3>
 +
-+Most applications with real-time rendering have a large degree of temporal consistency between any two consecutive frames. However, there are cases where a change to a camera's transformation might cause an abrupt change in what is rendered. In such cases, AMD FSRΓäó Upscaling is unlikely to be able to reuse any data it has accumulated from previous frames, and should clear this data so as to exclude it from consideration in the compositing process. In order to indicate to AMD FSRΓäó Upscaling that a jump cut has occurred with the camera you should set the [`reset`](../../upscalers/include/ffx_upscale.h#L106) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to `true` for the first frame of the discontinuous camera transformation.
++Most applications with real-time rendering have a large degree of temporal consistency between any two consecutive frames. However, there are cases where a change to a camera's transformation might cause an abrupt change in what is rendered. In such cases, AMD FSR™ Upscaling is unlikely to be able to reuse any data it has accumulated from previous frames, and should clear this data so as to exclude it from consideration in the compositing process. In order to indicate to AMD FSR™ Upscaling that a jump cut has occurred with the camera you should set the [`reset`](../../upscalers/include/ffx_upscale.h#L106) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to `true` for the first frame of the discontinuous camera transformation.
 +
-+Rendering performance may be slightly less than typical frame-to-frame operation when using the reset flag, as AMD FSRΓäó Upscaling will clear some additional internal resources.
++Rendering performance may be slightly less than typical frame-to-frame operation when using the reset flag, as AMD FSR™ Upscaling will clear some additional internal resources.
 +
 +<h3>Mipmap biasing</h3>
 +
@@ -1757,13 +1757,13 @@ index 0000000..15880a1
 +
 +<h3>Frame Time Delta Input</h3>
 +
-+The AMD FSRΓäó API requires [`frameTimeDelta`](../../upscalers/include/ffx_upscale.h#L104) be provided by the application through the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure. This value is in __milliseconds__: if running at 60fps, the value passed should be around __16.6f__.
++The AMD FSR™ API requires [`frameTimeDelta`](../../upscalers/include/ffx_upscale.h#L104) be provided by the application through the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure. This value is in __milliseconds__: if running at 60fps, the value passed should be around __16.6f__.
 +
-+The value is used within the temporal component of the AMD FSRΓäó Upscaling auto-exposure feature.
++The value is used within the temporal component of the AMD FSR™ Upscaling auto-exposure feature.
 +
 +<h3>HDR support</h3>
 +
-+High dynamic range images are supported in AMD FSRΓäó Upscaling. To enable this, you should set the [`FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE`](../../upscalers/include/ffx_upscale.h#L49) bit in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. For best results, images should be provided to AMD FSRΓäó Upscaling in linear color space.
++High dynamic range images are supported in AMD FSR™ Upscaling. To enable this, you should set the [`FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE`](../../upscalers/include/ffx_upscale.h#L49) bit in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. For best results, images should be provided to AMD FSR™ Upscaling in linear color space.
 +
 +<h3>Non-linear Color</h3>
 +
@@ -1780,7 +1780,7 @@ index 0000000..15880a1
 +| [`FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ`](../../upscalers/include/ffx_upscale.h#L65)   | Indicates that the input color resource contains perceptual PQ colors. |
 +
 +
-+> Support for additional color spaces might be provided in a future revision of AMD FSRΓäó Upscaling.
++> Support for additional color spaces might be provided in a future revision of AMD FSR™ Upscaling.
 +
 +<h3>Debug Checker</h3>
 +Enable debug checker to validate application supplied inputs at dispatch upscale. This feature can be enabled in any build configuration of the runtime (IE. release binaries from PrebuiltSignedDll folder or debug build). It is recommended this is enabled only in development builds of the game.
@@ -1796,7 +1796,7 @@ index 0000000..15880a1
 +
 +<h3>Debug view</h3>
 +
-+When `FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW` is set in the flags attribute of `ffxDispatchDescUpscale`, an additional debug output pass will be executed to render debug data from internal surfaces onto the upscaled frame. On the top left motion vectors are displayed, this could be used to make sure your animated objects report motion correctly to AMD FSRΓäó Upscaling. On the top right you can inspect the blend factor computed by AMD FSRΓäó Upscaling, the bright purple parts highlight areas of low blend factor with history texture, signaling a detected reactivity area.
++When `FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW` is set in the flags attribute of `ffxDispatchDescUpscale`, an additional debug output pass will be executed to render debug data from internal surfaces onto the upscaled frame. On the top left motion vectors are displayed, this could be used to make sure your animated objects report motion correctly to AMD FSR™ Upscaling. On the top right you can inspect the blend factor computed by AMD FSR™ Upscaling, the bright purple parts highlight areas of low blend factor with history texture, signaling a detected reactivity area.
 +
 +![Frame interpolation debug overlay](media/super-resolution-upscaler/upscaler-debug-fsr4.png "A diagram showing the debug overlay")
 +
@@ -1822,8 +1822,8 @@ index 0000000..15880a1
 +
 +<h2>See also</h2>
 +
-+- [AMD FSRΓäó Upscaling and Frame Generation Sample](../../../../docs/samples/super-resolution.md)
-+- [AMD FSRΓäó Naming guidelines](../getting-started/naming-guidelines.md)
++- [AMD FSR™ Upscaling and Frame Generation Sample](../../../../docs/samples/super-resolution.md)
++- [AMD FSR™ Naming guidelines](../getting-started/naming-guidelines.md)
 +
 diff --git a/src/contrib/fidelityfx_sdk_v24/docs/techniques/super-resolution-upscaler.md b/src/contrib/fidelityfx_sdk_v24/docs/techniques/super-resolution-upscaler.md
 new file mode 100644
@@ -1831,13 +1831,13 @@ index 0000000..aea7a22
 --- /dev/null
 +++ b/src/contrib/fidelityfx_sdk_v24/docs/techniques/super-resolution-upscaler.md
 @@ -0,0 +1,386 @@
-+∩╗┐<!-- @page page_techniques_super-resolution-upscaler AMD FidelityFXΓäó Super Resolution 3.1.6 Upscaler -->
++﻿<!-- @page page_techniques_super-resolution-upscaler AMD FidelityFX™ Super Resolution 3.1.6 Upscaler -->
 +
-+<h1>AMD FidelityFXΓäó Super Resolution 3.1.6</h1>
++<h1>AMD FidelityFX™ Super Resolution 3.1.6</h1>
 +
 +![Screenshot](media/super-resolution-temporal/fsr3-sample.jpg "A screenshot showcasing the final output of the effect")
 +
-+AMD FidelityFXΓäó Super Resolution upscaler is a high-quality solution for producing high resolution frames from lower resolution inputs using a state of the art ml-based algorithm.
++AMD FidelityFX™ Super Resolution upscaler is a high-quality solution for producing high resolution frames from lower resolution inputs using a state of the art ml-based algorithm.
 +
 +<h2>Table of contents</h2>
 +
@@ -1872,7 +1872,7 @@ index 0000000..aea7a22
 +
 +<h2>Introduction</h2>
 +
-+**AMD FidelityFXΓäó Super Resolution 3** (or **AMD FSR 3** for short) is a cutting-edge upscaling technique developed from the ground up to produce high resolution frames from lower resolution inputs.
++**AMD FidelityFX™ Super Resolution 3** (or **AMD FSR 3** for short) is a cutting-edge upscaling technique developed from the ground up to produce high resolution frames from lower resolution inputs.
 +
 +![alt text](media/super-resolution-upscaler/overview.svg "A diagram showing the input resources to the temporal super resolution algorithm.")
 +
@@ -1884,16 +1884,16 @@ index 0000000..aea7a22
 +
 +- `HLSL`
 +  - `CS_6_2`
-+  - `CS_6_6ΓÇá`
++  - `CS_6_6†`
 +
-+ΓÇá `CS_6_6` is used on some hardware which supports 64-wide wavefronts.
++† `CS_6_6` is used on some hardware which supports 64-wide wavefronts.
 +
 +<h2>Integration guidelines</h2>
 +
-+AMD FidelityFXΓäó Super Resolution upscaler requires integration using the [AMD FSRΓäó API](../getting-started/ffx-api.md).
++AMD FidelityFX™ Super Resolution upscaler requires integration using the [AMD FSR™ API](../getting-started/ffx-api.md).
 +
 +<h3>Scaling modes</h3>
-+For the convenience of end users, the AMD FSRΓäó API provides a number of preset scaling ratios which are named.
++For the convenience of end users, the AMD FSR™ API provides a number of preset scaling ratios which are named.
 +
 +| Quality           | Per-dimension scaling factor |
 +|-------------------|------------------------------|
@@ -1910,7 +1910,7 @@ index 0000000..aea7a22
 +
 +
 +<h3>Memory requirements</h3>
-+Using AMD FSR 3 requires some additional GPU local memory to be allocated for consumption by the GPU. When using the AMD FSRΓäó API, this memory is allocated when the AMD FSR 3 context is created, and is done so via the series of callbacks which comprise the backend interface. This memory is used to store intermediate surfaces which are computed by the AMD FSR 3 algorithm as well as surfaces which are persistent across many frames of the application. The table below includes the amount of memory used by AMD FSR 3 under various operating conditions. 
++Using AMD FSR 3 requires some additional GPU local memory to be allocated for consumption by the GPU. When using the AMD FSR™ API, this memory is allocated when the AMD FSR 3 context is created, and is done so via the series of callbacks which comprise the backend interface. This memory is used to store intermediate surfaces which are computed by the AMD FSR 3 algorithm as well as surfaces which are persistent across many frames of the application. The table below includes the amount of memory used by AMD FSR 3 under various operating conditions. 
 +
 +| Resolution | Quality                | Working set (MB) |
 +| -----------|------------------------|------------------|
@@ -1938,12 +1938,12 @@ index 0000000..aea7a22
 +<h3>Input resources</h3>
 +AMD FSR 3 is a temporal algorithm, and therefore requires access to data from both the current and previous frame. The following table enumerates all external inputs required by AMD FSR 3.
 +
-+The resolution column indicates if the data should be at 'rendered' resolution or 'presentation' resolution. 'Rendered' resolution indicates that the resource should match the resolution at which the application is performing its rendering. Conversely, 'presentation' indicates that the resolution of the target should match that which is to be presented to the user. All resources are from the current rendered frame. DirectX┬« 12 applications should transition every input resource to `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE` before calling [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87). Vulkan┬« applications should transition those images to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
++The resolution column indicates if the data should be at 'rendered' resolution or 'presentation' resolution. 'Rendered' resolution indicates that the resource should match the resolution at which the application is performing its rendering. Conversely, 'presentation' indicates that the resolution of the target should match that which is to be presented to the user. All resources are from the current rendered frame. DirectX® 12 applications should transition every input resource to `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE` before calling [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87). Vulkan® applications should transition those images to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
 +
 +| Name            | Resolution                   |  Format                            | Type      | Notes                                          |
 +| ----------------|------------------------------|------------------------------------|-----------|------------------------------------------------|
 +| Color buffer    | Render                       | `APPLICATION SPECIFIED`            | Texture   | The render resolution color buffer for the current frame provided by the application. If the contents of the color buffer are in high dynamic range (HDR), then the [`FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE`](../../upscalers/include/ffx_upscale.h#L49) flag should be set in  the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. |
-+| Depth buffer    | Render                       | `APPLICATION SPECIFIED (1x FLOAT)` | Texture   | The render resolution depth buffer for the current frame provided by the application. The data should be provided as a single floating point value, the precision of which is under the application's control. The configuration of the depth should be communicated to AMD FSR 3 via the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. You should set the [`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`](../../upscalers/include/ffx_upscale.h#L52) flag if your depth buffer is inverted (that is [1..0] range), and you should set the [`FFX_UPSCALE_ENABLE_DEPTH_INFINITE`](../../upscalers/include/ffx_upscale.h#L53) flag if your depth buffer has an infinite far plane. If the application provides the depth buffer in `D32S8` format (`VK_FORMAT_D32_SFLOAT_S8_UINT` on Vulkan), then AMD FSR 3 will ignore the stencil component of the buffer, and create an `R32_FLOAT` resource to address the depth buffer. On GCN and AMD RDNAΓäó architecture hardware, depth buffers are stored separately from stencil buffers. |
++| Depth buffer    | Render                       | `APPLICATION SPECIFIED (1x FLOAT)` | Texture   | The render resolution depth buffer for the current frame provided by the application. The data should be provided as a single floating point value, the precision of which is under the application's control. The configuration of the depth should be communicated to AMD FSR 3 via the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure. You should set the [`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`](../../upscalers/include/ffx_upscale.h#L52) flag if your depth buffer is inverted (that is [1..0] range), and you should set the [`FFX_UPSCALE_ENABLE_DEPTH_INFINITE`](../../upscalers/include/ffx_upscale.h#L53) flag if your depth buffer has an infinite far plane. If the application provides the depth buffer in `D32S8` format (`VK_FORMAT_D32_SFLOAT_S8_UINT` on Vulkan), then AMD FSR 3 will ignore the stencil component of the buffer, and create an `R32_FLOAT` resource to address the depth buffer. On GCN and AMD RDNA™ architecture hardware, depth buffers are stored separately from stencil buffers. |
 +| Motion vectors  | Render or presentation       | `APPLICATION SPECIFIED (2x FLOAT)` | Texture   | The 2D motion vectors for the current frame provided by the application in **[<-width, -height> ... <width, height>]** range. If your application renders motion vectors with a different range, you may use the [`motionVectorScale`](../../upscalers/include/ffx_upscale.h#L99) field of the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure to adjust them to match the expected range for AMD FSR 3. Internally, AMD FSR 3 uses 16-bit quantities to represent motion vectors in many cases, which means that while motion vectors with greater precision can be provided, AMD FSR 3 will not benefit from the increased precision. The resolution of the motion vector buffer should be equal to the render resolution, unless the [`FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS`](../../upscalers/include/ffx_upscale.h#L50) flag is set in the [`flags`](../../upscalers/include/ffx_upscale.h#L80) field of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77) structure, in which case it should be equal to the presentation resolution. |
 +| T&C mask        | Render                       | `R8_UNORM`                         | Texture   | Some areas of the rendered image may not have motion vectors matching the change in shading, especially for highly reflective surfaces, or objects with texture animation. In those cases using the T&C mask is a softer alternative compared to the reactive mask, as it only affects locks and color clamping, while the reactive mask reduces the influence of the history. |
 +| Reactive mask   | Render                       | `R8_UNORM`                         | Texture   | As some areas of a rendered image do not leave a footprint in the depth buffer or include motion vectors, AMD FSR 3 provides support for a reactive mask texture which can be used to indicate to AMD FSR 3 where such areas are. Good examples of these are particles, or alpha-blended objects which do not write depth or motion vectors. If this resource is not set, then AMD FSR 3's shading change detection logic will handle these cases as best it can, but for optimal results, this resource should be set. For more information on the reactive mask please refer to the [Reactive mask](#reactive-mask) section.  |
@@ -1953,7 +1953,7 @@ index 0000000..aea7a22
 +
 +<h3>Depth buffer configurations</h3>
 +
-+It is strongly recommended that an inverted, infinite depth buffer is used with AMD FSR 3. However, alternative depth buffer configurations are supported. An application should inform the AMD FSRΓäó API of its depth buffer configuration by setting the appropriate flags during the creation of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77). The table below contains the appropriate flags.
++It is strongly recommended that an inverted, infinite depth buffer is used with AMD FSR 3. However, alternative depth buffer configurations are supported. An application should inform the AMD FSR™ API of its depth buffer configuration by setting the appropriate flags during the creation of the [`ffxCreateContextDescUpscale`](../../upscalers/include/ffx_upscale.h#L77). The table below contains the appropriate flags.
 +
 +| AMD FSR 3 flag                         | Note                                                                                       |
 +|----------------------------------|--------------------------------------------------------------------------------------------|
@@ -2042,7 +2042,7 @@ index 0000000..aea7a22
 +
 +The primary goal of AMD FSR 3 is to improve application rendering performance by using a temporal upscaling algorithm relying on a number of inputs. Therefore, its placement in the pipeline is key to ensuring the right balance between the highest visual quality and great performance.
 +
-+![alt text](media/super-resolution-temporal/pipeline-placement.svg "A diagram showing the placement of temporal AMD FidelityFXΓäó Super Resolution in the wider rendering pipeline.")
++![alt text](media/super-resolution-temporal/pipeline-placement.svg "A diagram showing the placement of temporal AMD FidelityFX™ Super Resolution in the wider rendering pipeline.")
 +
 +With any image upscaling approach it is important to understand how to place other image-space algorithms with respect to the upscaling algorithm. Placing these other image-space effects before the upscaling has the advantage that they run at a lower resolution, which of course confers a performance advantage onto the application. However, it may not be appropriate for some classes of image-space techniques. For example, many applications may introduce noise or grain into the final image, perhaps to simulate a physical camera. Doing so before an upscaler might cause the upscaler to amplify the noise, causing undesirable artifacts in the resulting upscaled image. The following table divides common real-time image-space techniques into two columns. 'Post processing A' contains all the techniques which typically would run before AMD FSR 3's upscaling, meaning they would all run at render resolution. Conversely, the 'Post processing B' column contains all the techniques which are recommended to run after AMD FSR 3, meaning they would run at the larger, presentation resolution.
 +
@@ -2064,7 +2064,7 @@ index 0000000..aea7a22
 +
 +<h3>Camera jitter</h3>
 +
-+AMD FSR 3 relies on the application to apply sub-pixel jittering while rendering - this is typically included in the projection matrix of the camera. To make the application of camera jitter simple, the AMD FSRΓäó API provides a small set of utility functions which compute the sub-pixel jitter offset for a particular frame within a sequence of separate jitter offsets.
++AMD FSR 3 relies on the application to apply sub-pixel jittering while rendering - this is typically included in the projection matrix of the camera. To make the application of camera jitter simple, the AMD FSR™ API provides a small set of utility functions which compute the sub-pixel jitter offset for a particular frame within a sequence of separate jitter offsets.
 +
 +Internally, these functions implement a Halton[2,3] sequence [[Halton](#references)]. The goal of the Halton sequence is to provide spatially separated points, which cover the available space.
 +
@@ -2136,7 +2136,7 @@ index 0000000..aea7a22
 +
 +<h3>Frame Time Delta Input</h3>
 +
-+The AMD FSRΓäó API requires [`frameTimeDelta`](../../upscalers/include/ffx_upscale.h#L104) be provided by the application through the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure. This value is in __milliseconds__: if running at 60fps, the value passed should be around __16.6f__.
++The AMD FSR™ API requires [`frameTimeDelta`](../../upscalers/include/ffx_upscale.h#L104) be provided by the application through the [`ffxDispatchDescUpscale`](../../upscalers/include/ffx_upscale.h#L87) structure. This value is in __milliseconds__: if running at 60fps, the value passed should be around __16.6f__.
 +
 +The value is used within the temporal component of the AMD FSR 2 auto-exposure feature. This allows for tuning of the history accumulation for quality purposes.
 +
@@ -2148,9 +2148,9 @@ index 0000000..aea7a22
 +
 +<h3>64-wide wavefronts</h3>
 +
-+Modern GPUs execute collections of threads - called wavefronts - together in a SIMT fashion. The precise number of threads which constitute a single wavefront is a hardware-specific quantity. Some hardware, such as AMD GCN and AMD RDNAΓäó architecture-based GPUs support collecting 64 threads together into a single wavefront. Depending on the precise characteristics of an algorithm's execution, it may be more or less advantageous to prefer a specific wavefront width. With the introduction of Shader Model 6.6, Microsoft added the ability to specify the width of a wavefront via HLSL. For hardware, such as AMD RDNAΓäó architecture which supports both 32 and 64 wide wavefront widths, this is a very useful tool for optimization purposes, as it provides a clean and portable way to ask the driver software stack to execute a wavefront with a specific width.
++Modern GPUs execute collections of threads - called wavefronts - together in a SIMT fashion. The precise number of threads which constitute a single wavefront is a hardware-specific quantity. Some hardware, such as AMD GCN and AMD RDNA™ architecture-based GPUs support collecting 64 threads together into a single wavefront. Depending on the precise characteristics of an algorithm's execution, it may be more or less advantageous to prefer a specific wavefront width. With the introduction of Shader Model 6.6, Microsoft added the ability to specify the width of a wavefront via HLSL. For hardware, such as AMD RDNA™ architecture which supports both 32 and 64 wide wavefront widths, this is a very useful tool for optimization purposes, as it provides a clean and portable way to ask the driver software stack to execute a wavefront with a specific width.
 +
-+For DirectX┬« 12 based applications which are running on RDNA and RDNA2-based GPUs and using the Microsoft Agility SDK, the AMD FSR 3 host API will select a 64-wide wavefront width.
++For DirectX® 12 based applications which are running on RDNA and RDNA2-based GPUs and using the Microsoft Agility SDK, the AMD FSR 3 host API will select a 64-wide wavefront width.
 +
 +<h3>Constant Overrides</h3>
 +
@@ -2215,8 +2215,8 @@ index 0000000..aea7a22
 +
 +<h2>See also</h2>
 +
-+- [AMD FSRΓäó Upscaling and Frame Generation Sample](../../../../docs/samples/super-resolution.md)
-+- [AMD FSRΓäó Naming guidelines](../getting-started/naming-guidelines.md)
++- [AMD FSR™ Upscaling and Frame Generation Sample](../../../../docs/samples/super-resolution.md)
++- [AMD FSR™ Naming guidelines](../getting-started/naming-guidelines.md)
 diff --git a/src/contrib/fidelityfx_sdk_v24/upscalers/include/ffx_upscale.h b/src/contrib/fidelityfx_sdk_v24/upscalers/include/ffx_upscale.h
 new file mode 100644
 index 0000000..9d4a3e5
@@ -2590,8 +2590,48 @@ index cf05674..2012bf2 100644
              if ((*dl)->p0(16, 1) == 0) {
                  state->pushReturnAddress(*dl);
              }
+diff --git a/src/gui/rt64_inspector.cpp b/src/gui/rt64_inspector.cpp
+index 845fd70..a0e032b 100644
+--- a/src/gui/rt64_inspector.cpp
++++ b/src/gui/rt64_inspector.cpp
+@@ -103,7 +103,7 @@ namespace RT64 {
+             ImGui_ImplDX12_InitInfo initInfo;
+             initInfo.Device = interfaceDevice->d3d;
+             initInfo.CommandQueue = interfaceSwapChain->commandQueue->d3d;
+-            initInfo.NumFramesInFlight = 2;
++            initInfo.NumFramesInFlight = 3;
+             initInfo.RTVFormat = interfaceSwapChain->nativeFormat;
+             initInfo.SrvDescriptorHeap = interfaceDevice->viewHeapAllocator->heap;
+             initInfo.LegacySingleSrvCpuDescriptor = cpuHandle;
+@@ -207,6 +207,14 @@ namespace RT64 {
+         IniFilenameUTF8 = path.u8string();
+         io.IniFilename = IniFilenameUTF8.c_str();
+     }
++
++    void Inspector::clearInputState() {
++        const std::lock_guard<std::mutex> frameLock(frameMutex);
++        ImGuiIO &io = ImGui::GetIO();
++        io.ClearEventsQueue();
++        io.ClearInputKeys();
++        io.ClearInputMouse();
++    }
+     
+     void Inspector::newFrame(RenderWorker *worker) {
+         assert(worker != nullptr);
+diff --git a/src/gui/rt64_inspector.h b/src/gui/rt64_inspector.h
+index 558f1ee..617ee61 100644
+--- a/src/gui/rt64_inspector.h
++++ b/src/gui/rt64_inspector.h
+@@ -32,6 +32,7 @@ namespace RT64 {
+         Inspector(RenderDevice *device, const RenderSwapChain *swapChain, UserConfiguration::GraphicsAPI graphicsAPI, SDL_Window *sdlWindow);
+         ~Inspector();
+         void setIniPath(const std::filesystem::path &path);
++        void clearInputState();
+         void newFrame(RenderWorker *worker);
+         void endFrame();
+         void draw(RenderCommandList *commandList);
 diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
-index 162b00a..5f2920c 100644
+index 162b00a..a6e1733 100644
 --- a/src/hle/rt64_application.cpp
 +++ b/src/hle/rt64_application.cpp
 @@ -359,7 +359,9 @@ namespace RT64 {
@@ -2605,7 +2645,13 @@ index 162b00a..5f2920c 100644
                  swapChainDesc.enablePresentWait = true;
              }
          }
-@@ -595,33 +597,43 @@ namespace RT64 {
+@@ -590,46 +592,56 @@ namespace RT64 {
+     bool Application::windowMessageFilter(unsigned int message, WPARAM wParam, LPARAM lParam) {
+         if (userConfig.developerMode && (presentQueue != nullptr) && (state != nullptr) && !FileDialog::isOpen) {
+             const std::lock_guard lock(presentQueue->inspectorMutex);
+-            if ((presentQueue->inspector != nullptr) && presentQueue->inspector->handleMessage(message, wParam, lParam)) {
++            if (presentQueue->inspectorVisible && (presentQueue->inspector != nullptr) && presentQueue->inspector->handleMessage(message, wParam, lParam)) {
+                 return true;
              }
          }
  
@@ -2667,8 +2713,9 @@ index 162b00a..5f2920c 100644
 +
          if (userConfig.developerMode && (presentQueue != nullptr) && (state != nullptr) && !FileDialog::isOpen) {
              const std::lock_guard lock(presentQueue->inspectorMutex);
-             if ((presentQueue->inspector != nullptr) && presentQueue->inspector->handleSdlEvent(event)) {
-@@ -629,7 +641,7 @@ namespace RT64 {
+-            if ((presentQueue->inspector != nullptr) && presentQueue->inspector->handleSdlEvent(event)) {
++            if (presentQueue->inspectorVisible && (presentQueue->inspector != nullptr) && presentQueue->inspector->handleSdlEvent(event)) {
+                 return true;
              }
          }
  
@@ -2677,7 +2724,7 @@ index 162b00a..5f2920c 100644
              switch (event->key.keysym.scancode) {
              case SDL_SCANCODE_F1:
                  processDeveloperShortcut(DeveloperShortcut::Inspector);
-@@ -656,12 +668,30 @@ namespace RT64 {
+@@ -656,21 +668,57 @@ namespace RT64 {
          return userConfig.developerMode;
      }
  
@@ -2685,15 +2732,26 @@ index 162b00a..5f2920c 100644
 +        const std::lock_guard lock(presentQueue->inspectorMutex);
 +        customOverlayOpen = open;
 +        const bool needInspector = customOverlayOpen || developerInspectorOpen;
-+        if (needInspector && (presentQueue->inspector == nullptr)) {
-+            presentQueue->inspector = std::make_unique<Inspector>(device.get(), swapChain.get(), chosenGraphicsAPI, appWindow->sdlWindow);
-+            if (!userPaths.isEmpty()) {
-+                presentQueue->inspector->setIniPath(userPaths.imguiPath);
++        if (needInspector) {
++            if (presentQueue->inspector == nullptr) {
++                presentQueue->inspector = std::make_unique<Inspector>(device.get(), swapChain.get(), chosenGraphicsAPI, appWindow->sdlWindow);
++                if (!userPaths.isEmpty()) {
++                    presentQueue->inspector->setIniPath(userPaths.imguiPath);
++                }
 +            }
++            else {
++                presentQueue->inspector->clearInputState();
++            }
++            presentQueue->inspectorHasFrame = false;
++            presentQueue->inspectorVisible = true;
 +            freeCamClearQueued = true;
 +        }
-+        else if (!needInspector && (presentQueue->inspector != nullptr)) {
-+            presentQueue->inspector.reset(nullptr);
++        else {
++            // Keep inspector alive until PresentQueue shutdown so D3D12/Vulkan ImGui
++            // GPU resources are never destroyed while an executed present command list
++            // is still in flight on the GPU.
++            presentQueue->inspectorVisible = false;
++            presentQueue->inspectorHasFrame = false;
 +        }
 +    }
 +
@@ -2703,21 +2761,34 @@ index 162b00a..5f2920c 100644
              if (userConfig.developerMode) {
                  const std::lock_guard lock(presentQueue->inspectorMutex);
 -                if (presentQueue->inspector == nullptr) {
+-                    presentQueue->inspector = std::make_unique<Inspector>(device.get(), swapChain.get(), chosenGraphicsAPI, appWindow->sdlWindow);
+-                    if (!userPaths.isEmpty()) {
+-                        presentQueue->inspector->setIniPath(userPaths.imguiPath);
 +                developerInspectorOpen = !developerInspectorOpen;
 +                const bool needInspector = customOverlayOpen || developerInspectorOpen;
-+                if (needInspector && (presentQueue->inspector == nullptr)) {
-                     presentQueue->inspector = std::make_unique<Inspector>(device.get(), swapChain.get(), chosenGraphicsAPI, appWindow->sdlWindow);
-                     if (!userPaths.isEmpty()) {
-                         presentQueue->inspector->setIniPath(userPaths.imguiPath);
-@@ -669,7 +699,7 @@ namespace RT64 {
- 
++                if (needInspector) {
++                    if (presentQueue->inspector == nullptr) {
++                        presentQueue->inspector = std::make_unique<Inspector>(device.get(), swapChain.get(), chosenGraphicsAPI, appWindow->sdlWindow);
++                        if (!userPaths.isEmpty()) {
++                            presentQueue->inspector->setIniPath(userPaths.imguiPath);
++                        }
+                     }
+-
++                    else {
++                        presentQueue->inspector->clearInputState();
++                    }
++                    presentQueue->inspectorHasFrame = false;
++                    presentQueue->inspectorVisible = true;
                      freeCamClearQueued = true;
                  }
 -                else if (presentQueue->inspector != nullptr) {
-+                else if (!needInspector && (presentQueue->inspector != nullptr)) {
-                     presentQueue->inspector.reset(nullptr);
+-                    presentQueue->inspector.reset(nullptr);
++                else {
++                    presentQueue->inspectorVisible = false;
++                    presentQueue->inspectorHasFrame = false;
                  }
              }
+             else {
 diff --git a/src/hle/rt64_application.h b/src/hle/rt64_application.h
 index 6c83fe0..8220a25 100644
 --- a/src/hle/rt64_application.h
@@ -2960,10 +3031,24 @@ index dccaa87..10ac280 100644
              }
  
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 2afdfe2..f52f7b7 100644
+index 2afdfe2..247062c 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
-@@ -87,6 +87,7 @@ namespace RT64 {
+@@ -25,6 +25,13 @@ namespace RT64 {
+             delete presentThread;
+         }
+ 
++        if (ext.presentGraphicsWorker != nullptr) {
++            ext.presentGraphicsWorker->wait();
++        }
++        inspectorVisible = false;
++        inspectorHasFrame = false;
++        inspector.reset(nullptr);
++
+         presentIdCondition.notify_all();
+     }
+ 
+@@ -87,6 +94,7 @@ namespace RT64 {
          this->ext = ext;
  
          viRenderer = std::make_unique<VIRenderer>();
@@ -2971,7 +3056,7 @@ index 2afdfe2..f52f7b7 100644
  
          presentThreadRunning = true;
          presentThread = new std::thread(&PresentQueue::threadLoop, this);
-@@ -117,7 +118,8 @@ namespace RT64 {
+@@ -117,7 +125,8 @@ namespace RT64 {
          RenderTarget *colorTarget = nullptr;
          int32_t framesToPresent = 1;
          bool lockedWorkloadMutex = false;
@@ -2981,7 +3066,7 @@ index 2afdfe2..f52f7b7 100644
  
          // TODO: There's a possible race condition interactions that can happen while the workload
          // queue is rendering extra frames and the present event is processed while it's generating
-@@ -288,7 +290,7 @@ namespace RT64 {
+@@ -288,7 +297,7 @@ namespace RT64 {
  
                  if (i < framesToPresent) {
                      uint32_t targetIndex = usingMSAA ? i : (i - 1);
@@ -2990,7 +3075,7 @@ index 2afdfe2..f52f7b7 100644
                  }
                  else {
                      colorTarget = nullptr;
-@@ -341,11 +343,63 @@ namespace RT64 {
+@@ -341,11 +350,63 @@ namespace RT64 {
                      }
                  }
                  
@@ -3055,7 +3140,16 @@ index 2afdfe2..f52f7b7 100644
                      viRenderer->render(renderParams);
                  }
  
-@@ -366,10 +420,30 @@ namespace RT64 {
+@@ -356,7 +417,7 @@ namespace RT64 {
+ 
+                 {
+                     const std::scoped_lock lock(inspectorMutex);
+-                    if (inspector != nullptr) {
++                    if (inspector != nullptr && inspectorVisible && inspectorHasFrame) {
+                         inspector->draw(commandList);
+                     }
+                     
+@@ -366,10 +427,30 @@ namespace RT64 {
                      RenderCommandSemaphore *waitSemaphore = acquiredSemaphore.get();
                      RenderCommandSemaphore *signalSemaphore = drawSemaphores[swapChainIndex].get();
                      ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, &waitSemaphore, 1, &signalSemaphore, 1, ext.presentGraphicsWorker->commandFence.get());
@@ -3087,7 +3181,7 @@ index 2afdfe2..f52f7b7 100644
              if (lockedWorkloadMutex) {
                  ext.sharedResources->workloadMutex.unlock();
                  lockedWorkloadMutex = false;
-@@ -388,22 +462,6 @@ namespace RT64 {
+@@ -388,22 +469,6 @@ namespace RT64 {
              if (i == 0) {
                  notifyPresentId(present);
              }
@@ -3110,7 +3204,7 @@ index 2afdfe2..f52f7b7 100644
          }
      }
  
-@@ -502,13 +560,18 @@ namespace RT64 {
+@@ -502,13 +567,18 @@ namespace RT64 {
                  skipPresent = skipPresent || ext.swapChain->isEmpty();
  
                  Present &present = presents[processCursor];
@@ -3130,7 +3224,7 @@ index 2afdfe2..f52f7b7 100644
                      notifyPresentId(present);
                  }
 diff --git a/src/hle/rt64_present_queue.h b/src/hle/rt64_present_queue.h
-index d4b64c4..36122be 100644
+index d4b64c4..2a078a1 100644
 --- a/src/hle/rt64_present_queue.h
 +++ b/src/hle/rt64_present_queue.h
 @@ -6,6 +6,7 @@
@@ -3141,14 +3235,17 @@ index d4b64c4..36122be 100644
  #include "render/rt64_vi_renderer.h"
  
  #include "rt64_application_window.h"
-@@ -53,6 +54,7 @@ namespace RT64 {
+@@ -53,7 +54,10 @@ namespace RT64 {
          std::unique_ptr<RenderCommandSemaphore> acquiredSemaphore;
          std::vector<std::unique_ptr<RenderCommandSemaphore>> drawSemaphores;
          std::unique_ptr<VIRenderer> viRenderer;
 +        std::unique_ptr<FSR4Upscaler> fsr4Upscaler;
          std::unique_ptr<Inspector> inspector;
++        std::atomic<bool> inspectorVisible = false;
++        std::atomic<bool> inspectorHasFrame = false;
          ProfilingTimer presentProfiler = ProfilingTimer(120);
          Timestamp presentTimestamp;
+         VIHistory viHistory;
 diff --git a/src/hle/rt64_rigid_body.cpp b/src/hle/rt64_rigid_body.cpp
 index fd8b3eb..9ab6a90 100644
 --- a/src/hle/rt64_rigid_body.cpp
@@ -3304,7 +3401,7 @@ index 8858dac..1b8e6dd 100644
          void setSwapChainSize(uint32_t width, uint32_t height) {
              std::scoped_lock<std::mutex> configurationLock(configurationMutex);
 diff --git a/src/hle/rt64_state.cpp b/src/hle/rt64_state.cpp
-index 9ab24f8..28338bc 100644
+index 9ab24f8..19a109f 100644
 --- a/src/hle/rt64_state.cpp
 +++ b/src/hle/rt64_state.cpp
 @@ -282,12 +282,19 @@ namespace RT64 {
@@ -3360,6 +3457,15 @@ index 9ab24f8..28338bc 100644
          flush();
          submitFramebufferPair(FramebufferPair::FlushReason::ProcessDisplayListsEnd);
  
+@@ -1980,7 +1987,7 @@ namespace RT64 {
+     void State::inspect() {
+         ext.presentQueue->inspectorMutex.lock();
+         Inspector *inspector = ext.presentQueue->inspector.get();
+-        if (inspector == nullptr) {
++        if (inspector == nullptr || !ext.presentQueue->inspectorVisible) {
+             ext.presentQueue->inspectorMutex.unlock();
+             return;
+         }
 @@ -2006,6 +2013,12 @@ namespace RT64 {
          InspectorMode inspectorMode = InspectorMode::None;
          inspector->newFrame(ext.framebufferGraphicsWorker);
@@ -3373,15 +3479,18 @@ index 9ab24f8..28338bc 100644
          if (ext.app->freeCamClearQueued) {
              debuggerInspector.camera.enabled = false;
              ext.app->freeCamClearQueued = false;
-@@ -2662,6 +2675,7 @@ namespace RT64 {
+@@ -2662,8 +2675,10 @@ namespace RT64 {
  
              ImGui::End();
          }
 +        } // end developerInspectorOpen
  
          inspector->endFrame();
++        ext.presentQueue->inspectorHasFrame = true;
          ext.presentQueue->inspectorMutex.unlock();
-@@ -2796,7 +2810,7 @@ namespace RT64 {
+ 
+         // Everything must be recreated to support the new multisampling configuration, so we delegate this to the application instead.
+@@ -2796,7 +2811,7 @@ namespace RT64 {
      }
  
      uint8_t *State::fromRDRAM(uint32_t rdramAddress) const {
@@ -3601,7 +3710,7 @@ index 5a331aa..c024ee7 100644
                          curFrameWeight = std::clamp((workloadConfig.targetRate + displayTicks - logicalTicks) / float(workloadConfig.targetRate), 0.0f, 1.0f);
  
 -                        // Override the render target.
-+                        // Override the render target in the current (double-buffered) bank ΓÇö zero wait on prevFrameCounters!
++                        // Override the render target in the current (double-buffered) bank — zero wait on prevFrameCounters!
                          if (usingMSAA || (frame > 0)) {
                              overrideTarget = interpolatedTargets[targetIndex].get();
 -                            overrideModifier = (targetIndex + 1);
@@ -3640,6 +3749,44 @@ index 5a331aa..c024ee7 100644
                              displayTicks += workload.viOriginalRate * (displayFrames - (frame + 1));
                          }
  
+diff --git a/src/render/rt64_buffer_uploader.cpp b/src/render/rt64_buffer_uploader.cpp
+index de997a0..4af2f04 100644
+--- a/src/render/rt64_buffer_uploader.cpp
++++ b/src/render/rt64_buffer_uploader.cpp
+@@ -70,11 +70,19 @@ namespace RT64 {
+             return;
+         }
+ 
+-        assert(upload.dstPair != nullptr);
++        if (upload.dstPair == nullptr || upload.dstPair->uploadBuffer == nullptr) {
++            return;
++        }
+         const size_t srcOffset = upload.srcDataIndexRange.first * upload.srcDataStride;
+         const size_t srcSize = (upload.srcDataIndexRange.second - upload.srcDataIndexRange.first) * upload.srcDataStride;
++        if (srcOffset + srcSize > upload.dstPair->allocatedSize) {
++            return;
++        }
+         const RenderRange writtenRange(srcOffset, srcOffset + srcSize);
+         uint8_t *dstData = static_cast<uint8_t *>(upload.dstPair->uploadBuffer->map());
++        if (dstData == nullptr) {
++            return;
++        }
+         memcpy(dstData + srcOffset, static_cast<const uint8_t *>(upload.srcData) + srcOffset, srcSize);
+         upload.dstPair->uploadBuffer->unmap(0, &writtenRange);
+     }
+@@ -96,6 +104,12 @@ namespace RT64 {
+             bufferPair.allocatedSize = roundUp(bufferPair.allocatedSize, BlockAlignment);
+             bufferPair.uploadBuffer = worker->device->createBuffer(RenderBufferDesc::UploadBuffer(bufferPair.allocatedSize));
+             bufferPair.defaultBuffer = worker->device->createBuffer(RenderBufferDesc::DefaultBuffer(bufferPair.allocatedSize, u.bufferFlags));
++            if (bufferPair.uploadBuffer == nullptr || bufferPair.defaultBuffer == nullptr) {
++                bufferPair.uploadBuffer.reset();
++                bufferPair.defaultBuffer.reset();
++                bufferPair.allocatedSize = 0;
++                continue;
++            }
+ 
+             bufferPair.defaultViews.reserve(u.formatViews.size());
+             for (RenderFormat format : u.formatViews) {
 diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
 index 133c039..4f8e63c 100644
 --- a/src/render/rt64_framebuffer_renderer.cpp

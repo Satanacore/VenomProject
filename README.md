@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.2.0)
+## Download & Install (v0.2.1)
 
 Prebuilt Windows installers are published on the **Releases** page of this repository.
 
@@ -27,8 +27,9 @@ Prebuilt Windows installers are published on the **Releases** page of this repos
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v0.2.0
+### What's New in v0.2.1
 
+* **In-Game F2 Settings Crash Fixed:** Fixed RT64's overlay lifecycle so closing `[F2]` no longer destroys live D3D12/Vulkan ImGui resources while the GPU command list is still in flight (which previously caused `DXGI_ERROR_DEVICE_REMOVED` and a `BufferUploader` crash after 3–4 open/close cycles), preserved the Spider-Man UI theme across reopens, and added a null-map guard in `BufferUploader::threadUpload`.
 * **Level 1 → Level 2 Progression Fixed:** Fixed `.trg` switch-target stub hijacks and guarded MIPS tail-call dispatch so Level 1 transitions cleanly through the *"TOWER: ROGER, EAGLE-ONE."* comic cutscene into Level 2 (*Bank Approach*) at 60 FPS without black-screening.
 * **Audio & Text Stability:** Restored missing audio FX functions (`FUN_800e13b0`–`FUN_800e1cd0`), resolved audio task stack corruption (`FUN_800e0060`), and restored font glyph lookup (`FUN_800d887c`) plus truncated game functions for crisp menus, comic intro, HUD text, and clean 48 kHz WASAPI audio.
 * **Streamlined 5-Tab Player Launcher:** Removed the developer Build Studio tab in favor of a clean 5-tab launcher (**HOME & PLAY**, **FSR 4.1.2 + 16X**, **CONTROLS**, **ROM SETUP**, **HOTKEYS & BG**) styled with in-game sprites/fonts and one-click **COPY ROM & PLAY SPIDER-MAN**.
