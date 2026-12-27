@@ -29,6 +29,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupLogging=yes
@@ -42,6 +43,17 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\build\Release\SpideyLauncher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\SpideyHDRecomp.exe"; DestDir: "{app}"; Flags: ignoreversion
+; App-local Microsoft VC++ runtime (copied from the MSVC redistributable) so the
+; game and launcher start on clean Windows 10/11 machines without a VC++ install.
+Source: "redist\x64\concrt140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\msvcp140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\msvcp140_2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\msvcp140_atomic_wait.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\msvcp140_codecvt_ids.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "redist\x64\vcruntime140_threads.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\SDL2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\dxcompiler.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\Release\dxil.dll"; DestDir: "{app}"; Flags: ignoreversion

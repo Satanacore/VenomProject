@@ -23,11 +23,12 @@ When submitting a bug report in the Discord, please include:
 
 Prebuilt Windows installers are published on the **Releases** page of this repository.
 
-* The installer includes `SpideyLauncher.exe`, `SpideyHDRecomp.exe`, the required runtime DLLs, UI assets and default config folders.
+* The installer includes `SpideyLauncher.exe`, `SpideyHDRecomp.exe`, the required runtime DLLs (including the Microsoft VC++ runtime), UI assets and default config folders.
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
-* Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **Build Studio → Select ROM...** tab. The launcher copies/normalizes it next to the game executable and launches the game with **PLAY SPIDER-MAN**.
+* Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **BUILD STUDIO → Select ROM...** tab, then return to **HOME & PLAY** and press **PLAY SPIDER-MAN**. The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
+* The launcher's Build Studio compile/recompile buttons are for developers with the full source tree; they are not needed to play.
 
-Requirements: Windows 10/11 x64, a Vulkan- or Direct3D 12-capable GPU, and the .NET Framework 4.8 / VC++ runtime that ships with Windows.
+Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 
 ## Source Layout
 

@@ -32,6 +32,7 @@
 /spidey_mem_dump.txt
 /rt64.json
 /rt64-imgui.ini
+/installer/redist/
 /crash_*.txt
 /run_*.log
 /test_*
