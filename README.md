@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.2.4)
+## Download & Install (v0.2.5)
 
 Prebuilt Windows installers are published on the **Releases** page of this repository.
 
@@ -27,11 +27,11 @@ Prebuilt Windows installers are published on the **Releases** page of this repos
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v0.2.4
+### What's New in v0.2.5
 
-* **Fixed Level 1 Void Spawn Regression:** Restored the three critical switch-table `spidey_mips_exec` stubs (`FUN_80088a00`, `FUN_800a4420`, `FUN_800a675c`) alongside all 10 Virtual Controller Pak hooks, and added `recomp/regenerate_funcs.py` so Level 1's Baxter Building intro, NYC skyline, and Bank Approach rooftop geometry/triggers always spawn cleanly.
-* **FPS-Decoupled Windows Audio (Hardware AI FIFO Pacing + Lock-Free Studio DSP):** Modeled `osAiGetStatus` (`AI_STATUS_FIFO_FULL` / `AI_STATUS_DMA_BUSY`) in `librecomp` so N64 `libmus` synthesis runs strictly at `22,050 Hz` on the hardware audio clock—completely decoupled from 30 / 60 / 120 / 180+ FPS frame interpolation with zero crackling, pitch shift, or ring-buffer overflows.
-* **Resilient Windows WASAPI Failover & Hot-Swap:** Automatically detects suspended Bluetooth A2DP endpoints (`DevicePeriod == 0` / `0x88890008`), fails over immediately across `eMultimedia` → `eConsole` → `eCommunications` → active WASAPI endpoints (with clean mono downmix for Bluetooth Hands-Free), and hot-swaps back to full 48 kHz Stereo as soon as your primary output device recovers.
+* **Level 3 (*Hostage Situation* — Bank Interior) Progression Fixed:** Merged the split 8-byte epilogue (`FUN_80045f08`) back into `FUN_80045cd0`, restoring all 34 cases (`0..33`) of the between-level cutscene/transition switch table at `0x8001BD08`. Level 2 (*Bank Approach*) now transitions cleanly past the Save Game prompt into Level 3 (*Hostage Situation*) at 180 FPS without crashing, and later level transitions sharing this switch table are fixed as well.
+* **Fixed Level 1 Void Spawn Regression:** Restored the three switch-table `spidey_mips_exec` stubs (`FUN_80088a00`, `FUN_800a4420`, `FUN_800a675c`) alongside all 10 Virtual Controller Pak hooks via `recomp/regenerate_funcs.py`.
+* **FPS-Decoupled Windows Audio (Hardware AI FIFO Pacing + Lock-Free Studio DSP):** Modeled `osAiGetStatus` (`AI_STATUS_FIFO_FULL` / `AI_STATUS_DMA_BUSY`) so N64 `libmus` synthesis runs strictly at `22,050 Hz` on the hardware audio clock across 30 / 60 / 120 / 180+ FPS, with resilient WASAPI Bluetooth A2DP/HFP failover and live default-device hot-swap.
 * **Native Virtual N64 Controller Pak Saving & Loading:** Full 32 KB virtual Controller Pak (`osPfs*`) persisted atomically to `config/saves/spidey_mempak.sav` (Save/Load Game, Continue, unlocked levels, costumes, comics, and records).
 * **Prior v0.2.x Fixes Included:** Instant clean `Alt+F4` exit, clean startup legal screen, `[F2]` in-game menu stability fix, Level 1 → Level 2 progression, and the streamlined 5-tab ROM Setup launcher.
 
