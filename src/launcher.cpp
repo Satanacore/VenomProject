@@ -39,6 +39,20 @@ static std::string spidey_dev_dep(const char* rel) {
     return ec ? (spidey_root_dir() + "/../" + rel) : spidey_normalize_slashes(p.string());
 }
 
+// Development defaults are only pre-filled when the folder/file actually exists
+// (e.g. in a dev build tree). In an installed copy these stay empty and the
+// user picks their build folder / tool paths in Build Studio.
+static std::string spidey_existing_or_empty(const std::string& path) {
+    std::error_code ec;
+    return fs::exists(path, ec) ? spidey_normalize_slashes(path) : std::string();
+}
+
+static bool spidey_is_cmake_build_dir(const std::string& dir) {
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) return false;
+    return fs::exists(fs::path(dir) / "CMakeCache.txt", ec);
+}
+
 static const std::string kProjectRoot  = spidey_root_dir();
 static const std::string kSettingsPath = spidey_path("spidey_settings.json");
 static const std::string kLauncherCfg  = spidey_path("spidey_launcher.cfg");
@@ -89,9 +103,9 @@ struct GameSettings {
 struct BuildConfig {
     std::string rom_path             = kGameRomDst;
     std::string symbols_path         = spidey_path("spidey_syms_mapped.txt");
-    std::string n64recomp_exe        = spidey_dev_dep("N64Recomp-src/build/Release/N64Recomp.exe");
-    std::string recompiled_funcs_dir = spidey_dev_dep("N64Recomp-src/RecompiledFuncs");
-    std::string build_dir            = spidey_path("build");
+    std::string n64recomp_exe        = spidey_existing_or_empty(spidey_dev_dep("N64Recomp-src/build/Release/N64Recomp.exe"));
+    std::string recompiled_funcs_dir = spidey_existing_or_empty(spidey_dev_dep("N64Recomp-src/RecompiledFuncs"));
+    std::string build_dir; // No default: the user picks their CMake build folder in Build Studio.
     std::string bg_image_path        = kDefaultBgImg;
     float       bg_dim               = 0.34f;
 };
@@ -283,6 +297,11 @@ static void load_build_cfg() {
     if (!safe_exists(g_bcfg.rom_path) && safe_exists(kGameRomDst)) {
         g_bcfg.rom_path = kGameRomDst;
     }
+    // Drop stale tool/build-folder paths from a previous machine/checkout so
+    // the user explicitly picks the build folder that exists on this PC.
+    if (!safe_is_dir(g_bcfg.build_dir)) g_bcfg.build_dir.clear();
+    if (!g_bcfg.n64recomp_exe.empty() && !safe_exists(g_bcfg.n64recomp_exe)) g_bcfg.n64recomp_exe.clear();
+    if (!g_bcfg.recompiled_funcs_dir.empty() && !safe_is_dir(g_bcfg.recompiled_funcs_dir)) g_bcfg.recompiled_funcs_dir.clear();
 }
 
 static bool load_game_settings() {
@@ -509,6 +528,27 @@ static int run_command_logged(const std::string& cmd) {
 }
 
 static void start_build_pipeline(bool run_recomp, bool run_compile, bool auto_launch) {
+    if (run_compile) {
+        if (g_bcfg.build_dir.empty()) {
+            add_log("[ERROR] No build folder selected. Click \"Select Build Folder...\" and choose the folder where CMake configured this project.");
+            show_toast("Select a CMake build folder first", 3.5f);
+            g_active_tab = TAB_BUILD;
+            return;
+        }
+        if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
+            add_log("[ERROR] Build folder is not a configured CMake build directory (CMakeCache.txt missing): " + g_bcfg.build_dir);
+            add_log("[HINT] Configure it once with: cmake -S <source folder> -B \"" + g_bcfg.build_dir + "\"");
+            show_toast("Not a configured CMake build folder", 3.5f);
+            g_active_tab = TAB_BUILD;
+            return;
+        }
+    }
+    if (run_recomp && (g_bcfg.n64recomp_exe.empty() || !safe_exists(g_bcfg.n64recomp_exe))) {
+        add_log("[ERROR] N64Recomp.exe not found. Select a valid N64Recomp executable before recompiling.");
+        show_toast("N64Recomp.exe not found", 3.5f);
+        g_active_tab = TAB_BUILD;
+        return;
+    }
     if (g_busy.exchange(true)) return;
     save_build_cfg();
     save_game_settings();
@@ -1513,10 +1553,10 @@ static void draw_page_build() {
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("CardBuildPaths", ImVec2(avail_w, 194.0f), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("CardBuildPaths", ImVec2(avail_w, 268.0f), false, ImGuiWindowFlags_NoScrollbar);
     {
         ImVec2 c0 = ImGui::GetWindowPos();
-        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 194.0f),
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + 268.0f),
             IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
             IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(230, 42, 54, 220));
     }
@@ -1561,6 +1601,31 @@ static void draw_page_build() {
             save_build_cfg();
             add_log("[OK] Selected Symbols: " + g_bcfg.symbols_path);
             show_toast("Symbols path updated");
+        }
+    }
+
+    char build_buf[512]; strncpy_s(build_buf, g_bcfg.build_dir.c_str(), sizeof(build_buf) - 1);
+    if (g_bcfg.build_dir.empty()) {
+        ImGui::TextDisabled("Build Folder (CMake build directory - none selected)");
+    } else if (!spidey_is_cmake_build_dir(g_bcfg.build_dir)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.35f, 1.0f), "Build Folder (missing CMakeCache.txt - not a configured build directory)");
+    } else {
+        ImGui::TextDisabled("Build Folder (CMake build directory)");
+    }
+    ImGui::SetNextItemWidth(avail_w - 205.0f);
+    if (ImGui::InputTextWithHint("##builddir", "Choose the folder where CMake configured the project...", build_buf, sizeof(build_buf))) {
+        g_bcfg.build_dir = build_buf; save_build_cfg();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Select Build Folder...", ImVec2(155.0f, 0.0f))) {
+        nfdu8char_t* outPath = nullptr;
+        const nfdu8char_t* defPath = g_bcfg.build_dir.empty() ? nullptr : g_bcfg.build_dir.c_str();
+        if (NFD_PickFolderU8(&outPath, defPath) == NFD_OKAY) {
+            g_bcfg.build_dir = outPath;
+            NFD_FreePathU8(outPath);
+            save_build_cfg();
+            add_log("[OK] Selected Build Folder: " + g_bcfg.build_dir);
+            show_toast("Build folder updated");
         }
     }
     ImGui::EndGroup();
