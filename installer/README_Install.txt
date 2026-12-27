@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.1.0)
+VenomProject - Spider-Man (2000) HD Recomp (v0.2.0)
 =====================================================
 
 REQUIREMENTS
@@ -30,10 +30,11 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.1.0). Keep backups of your saves.
+- This is a work-in-progress fan recompilation (v0.2.0). Keep backups of your saves.
+- What's new in v0.2.0: Level 1 -> Level 2 cutscene and level transition fixed,
+  restored audio FX and crisp font/HUD rendering, and streamlined 5-tab launcher
+  with one-click ROM Setup.
 - Settings can be changed in the launcher or in-game with F2.
-- Build/recompile tools are only included in the source code checkout, not in
-  this installed release.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject
   and the VenomProject Discord: https://discord.gg/v667BEU7dt

@@ -19,14 +19,19 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.1.0)
+## Download & Install (v0.2.0)
 
 Prebuilt Windows installers are published on the **Releases** page of this repository.
 
 * The installer includes `SpideyLauncher.exe`, `SpideyHDRecomp.exe`, the required runtime DLLs (including the Microsoft VC++ runtime), UI assets and default config folders.
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
-* Installed copies show a simplified **ROM SETUP** tab with the prebuilt game executable. The developer **BUILD STUDIO** (N64Recomp/CMake) controls appear only when the launcher is run from the full source checkout.
+
+### What's New in v0.2.0
+
+* **Level 1 → Level 2 Progression Fixed:** Fixed `.trg` switch-target stub hijacks and guarded MIPS tail-call dispatch so Level 1 transitions cleanly through the *"TOWER: ROGER, EAGLE-ONE."* comic cutscene into Level 2 (*Bank Approach*) at 60 FPS without black-screening.
+* **Audio & Text Stability:** Restored missing audio FX functions (`FUN_800e13b0`–`FUN_800e1cd0`), resolved audio task stack corruption (`FUN_800e0060`), and restored font glyph lookup (`FUN_800d887c`) plus truncated game functions for crisp menus, comic intro, HUD text, and clean 48 kHz WASAPI audio.
+* **Streamlined 5-Tab Player Launcher:** Removed the developer Build Studio tab in favor of a clean 5-tab launcher (**HOME & PLAY**, **FSR 4.1.2 + 16X**, **CONTROLS**, **ROM SETUP**, **HOTKEYS & BG**) styled with in-game sprites/fonts and one-click **COPY ROM & PLAY SPIDER-MAN**.
 
 Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 
@@ -98,7 +103,7 @@ git -C C:\VenomProject\N64Recomp-src submodule update --init --recursive
 
 `RecompiledFuncs` is generated from your own ROM. Use `recomp/spidey_launcher.toml` as a starting point, point its paths at your checkout, run `auto_map_symbols.py` on your symbol file if needed, and run N64Recomp to produce `C:\VenomProject\N64Recomp-src\RecompiledFuncs\`.
 
-> Note: the launcher's "Build Studio" tab can drive N64Recomp and CMake, but full recompilation of the project was set up with the patched N64Recomp/N64ModernRuntime checkouts above.
+> Note: full recompilation of the project is performed from the command line using the patched N64Recomp/N64ModernRuntime checkouts above.
 
 ### 4. Configure and build
 
