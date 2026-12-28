@@ -299,7 +299,6 @@ SpideySettings& spidey_settings_get() {
 
 void spidey_settings_reset_graphics(SpideySettings& s) {
     s.aspect_mode = 1;
-    s.fov_degrees = 60.0f;
     s.draw_distance_mult = 1.0f;
     s.res_scale = 0;
     s.msaa_mode = 1;
@@ -341,7 +340,6 @@ bool spidey_settings_load() {
 
         g_settings.fullscreen          = j.value("fullscreen", g_settings.fullscreen);
         g_settings.aspect_mode         = std::clamp(j.value("aspect_mode", g_settings.aspect_mode), 0, 1);
-        g_settings.fov_degrees         = std::clamp(j.value("fov_degrees", g_settings.fov_degrees), 60.0f, 90.0f);
         g_settings.draw_distance_mult  = std::clamp(j.value("draw_distance_mult", g_settings.draw_distance_mult), 1.0f, 2.5f);
         g_settings.res_scale           = std::clamp(j.value("res_scale", g_settings.res_scale), 0, 16);
         g_settings.msaa_mode           = std::clamp(j.value("msaa_mode", g_settings.msaa_mode), 0, 3);
@@ -411,7 +409,6 @@ bool spidey_settings_save() {
     nlohmann::json j;
     j["fullscreen"]           = g_settings.fullscreen;
     j["aspect_mode"]          = g_settings.aspect_mode;
-    j["fov_degrees"]          = g_settings.fov_degrees;
     j["draw_distance_mult"]   = g_settings.draw_distance_mult;
     j["res_scale"]            = g_settings.res_scale;
     j["msaa_mode"]            = g_settings.msaa_mode;
@@ -466,8 +463,8 @@ bool spidey_settings_save() {
     }
     out << j.dump(2) << std::endl;
     spidey_buglog_write(SPIDEY_LOG_INFO, "MENU",
-        "Saved settings: Fullscreen=%d Aspect=%d FOV=%.1f DrawDist=%.2fx ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d",
-        (int)g_settings.fullscreen, g_settings.aspect_mode, g_settings.fov_degrees, g_settings.draw_distance_mult,
+        "Saved settings: Fullscreen=%d Aspect=%d DrawDist=%.2fx ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d",
+        (int)g_settings.fullscreen, g_settings.aspect_mode, g_settings.draw_distance_mult,
         g_settings.res_scale, g_settings.screen_upscaler, g_settings.msaa_mode,
         g_settings.frame_gen_mode, (int)g_settings.ray_tracing, g_settings.rt_strength,
         (int)g_settings.dynamic_lighting, g_settings.dyn_light_strength, g_settings.lighting_mood, (int)g_settings.ai_4x_textures);
@@ -539,19 +536,11 @@ void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_updat
 }
 
 void spidey_set_cutscene_30fps_lock(bool active) {
-    bool prev = g_cutscene_30fps_lock.exchange(active, std::memory_order_acq_rel);
-    if (prev == active) return;
-
-    RT64::Application* app = g_last_rt64_app.load(std::memory_order_acquire);
-    if (app && g_settings.frame_gen_mode != 0) {
-        sync_rt64_structs(g_settings, app->userConfig, app->enhancementConfig);
-        // Live refresh-rate update without discarding framebuffers or rebuilding swapchain
-        app->updateUserConfig(false);
-        app->updateEnhancementConfig();
-    }
-    spidey_buglog_write(SPIDEY_LOG_INFO, "TIMING",
-        "Cutscene/scripted 30 FPS lock %s (user frame_gen_mode=%d)",
-        active ? "ENGAGED" : "RELEASED", g_settings.frame_gen_mode);
+    // Keep simulation at authentic 30Hz without mutating RT64's live UserConfiguration
+    // from the N64 CPU thread (prevents cross-thread BufferUploader crashes on cutscene triggers
+    // and eliminates 30 FPS / 50ms opening-cutscene stuttering).
+    g_cutscene_30fps_lock.store(false, std::memory_order_release);
+    (void)active;
 }
 
 bool spidey_get_cutscene_30fps_lock() {
@@ -637,7 +626,6 @@ void spidey_menu_draw(
             ImGui::SameLine();
             if (ImGui::Button("Disable All (Pure Original N64 Look)", ImVec2(275.0f, 30.0f))) {
                 g_settings.aspect_mode = 0;
-                g_settings.fov_degrees = 60.0f;
                 g_settings.draw_distance_mult = 1.0f;
                 g_settings.res_scale = 2;
                 g_settings.msaa_mode = 0;
@@ -890,27 +878,7 @@ void spidey_menu_draw(
                     "(%s - Live)", wide_on ? "16:9 Widescreen" : "4:3 Original N64");
             }
 
-            // Camera Field of View (FOV) & Draw Distance / Atmospheric Fog Scaling
-            if (ImGui::SliderFloat("Field of View (FOV)", &g_settings.fov_degrees, 60.0f, 90.0f, "%.0f deg")) {
-                g_settings.fov_degrees = std::clamp(g_settings.fov_degrees, 60.0f, 90.0f);
-                spidey_camera_bump_config_gen();
-                dirty = true;
-            }
-            ImGui::TextDisabled("FOV Presets:");
-            const float fov_presets[] = { 60.0f, 70.0f, 80.0f, 90.0f };
-            const char* fov_labels[]  = { "60 (Vanilla)", "70", "80", "90 (Wide)" };
-            for (int fi = 0; fi < 4; ++fi) {
-                ImGui::SameLine();
-                bool active = (std::abs(g_settings.fov_degrees - fov_presets[fi]) < 0.5f);
-                if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.84f, 0.14f, 0.18f, 1.0f));
-                if (ImGui::SmallButton(fov_labels[fi])) {
-                    g_settings.fov_degrees = fov_presets[fi];
-                    spidey_camera_bump_config_gen();
-                    dirty = true;
-                }
-                if (active) ImGui::PopStyleColor();
-            }
-
+            // Draw Distance & Atmospheric Fog Scaling
             {
                 const float dd_vals[] = { 1.0f, 1.5f, 2.0f, 2.5f };
                 const char* dd_items[] = {

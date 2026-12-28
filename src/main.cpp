@@ -394,19 +394,6 @@ extern "C" void spidey_wait_vblank(uint8_t* rdram, recomp_context* ctx) {
     ctx->r5 = 0;
     ctx->r6 = 1; // OS_MESG_BLOCK
     osRecvMesg_recomp(rdram, ctx);
-    // During cutscenes/scripted movement, also enforce a minimum 33.333ms wall-clock step so
-    // stock N64 30 FPS simulation pacing can never run ahead even if a VBlank edge arrived early.
-    static auto s_last_tick_time = std::chrono::steady_clock::now();
-    auto now = std::chrono::steady_clock::now();
-    if (spidey_get_cutscene_30fps_lock()) {
-        constexpr auto kStock30FpsPeriod = std::chrono::microseconds(33333);
-        auto elapsed = now - s_last_tick_time;
-        if (elapsed < kStock30FpsPeriod) {
-            std::this_thread::sleep_for(kStock30FpsPeriod - elapsed);
-            now = std::chrono::steady_clock::now();
-        }
-    }
-    s_last_tick_time = now;
     ctx->r4 = sr4; ctx->r5 = sr5; ctx->r6 = sr6; ctx->r2 = sr2;
 }
 
@@ -1266,6 +1253,7 @@ int main(int argc, char** argv) {
     cfg.gfx_callbacks.create_window = [](ultramodern::gfx_callbacks_t::gfx_data_t) -> ultramodern::renderer::WindowHandle {
         g_window_thread_id = std::this_thread::get_id();
         g_sdl_window = SDL_CreateWindow("Spider-Man (2000) - N64 HD Recompilation", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+        spidey_input_set_window(g_sdl_window);
         SDL_SetCursor(SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW));
         SDL_SysWMinfo wmInfo{}; SDL_VERSION(&wmInfo.version); SDL_GetWindowWMInfo(g_sdl_window, &wmInfo);
         g_win_handle.window = wmInfo.info.win.window;

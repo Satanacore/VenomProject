@@ -4,6 +4,7 @@
 #include <string>
 
 union SDL_Event;
+struct SDL_Window;
 
 enum SpideyN64Action : int {
     SPIDEY_ACT_A = 0,       // Jump / Confirm (0x8000)
@@ -96,6 +97,11 @@ bool spidey_input_consume_remap_completed();
 
 // When Settings Menu is open, suppress sending inputs to the game while keeping remap capture alive
 void spidey_input_set_menu_capture(bool captured);
+
+// Register the active SDL window so keyboard, controller, and hotkey inputs are
+// strictly ignored whenever the window loses focus (e.g. Alt+Tab / backgrounded in windowed mode)
+void spidey_input_set_window(SDL_Window* window);
+bool spidey_input_has_focus();
 
 // Lifecycle
 void spidey_input_init();

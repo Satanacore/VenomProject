@@ -191,6 +191,11 @@ before_vram = 0x800CDD0C
 text = "extern void spidey_hook_cull_sphere(uint8_t*, recomp_context*); spidey_hook_cull_sphere(rdram, ctx);"
 
 [[patches.hook]]
+func = "FUN_800cdb64"
+before_vram = 0x800CDB64
+text = "extern void spidey_hook_cull_2d(uint8_t*, recomp_context*); spidey_hook_cull_2d(rdram, ctx);"
+
+[[patches.hook]]
 func = "FUN_800ce11c"
 before_vram = 0x800CE1D4
 text = "extern int g_in_derived_frustum; g_in_derived_frustum++;"
@@ -209,3 +214,8 @@ text = "extern int g_in_derived_frustum; g_in_derived_frustum++;"
 func = "FUN_800570f4"
 before_vram = 0x800571C8
 text = "extern int g_in_derived_frustum; if (g_in_derived_frustum > 0) g_in_derived_frustum--;"
+
+[[patches.hook]]
+func = "FUN_80029e60"
+before_vram = 0x8002A100
+text = "extern void spidey_hook_compass_arrow_mtx(uint8_t*, recomp_context*); spidey_hook_compass_arrow_mtx(rdram, ctx);"

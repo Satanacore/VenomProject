@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v0.3.1)
+VenomProject - Spider-Man (2000) HD Recomp (v1.0.0)
 =====================================================
 
 REQUIREMENTS
@@ -30,25 +30,35 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a work-in-progress fan recompilation (v0.3.1). Keep backups of your saves.
-- What's new in v0.3.1:
-  * Built-In One-Click Auto-Updater in SpideyLauncher (Windows & Linux):
-    - Automatically checks GitHub Releases on startup (toggleable) and keeps a
-      persistent status bar pinned at the top of the launcher showing
-      "Your launcher and game version are current" when up to date, or
-      expanding into a glowing "UPDATE AVAILABLE" banner with a scrollable
-      Release Notes viewer, live download progress bar, and one-click
-      "UPDATE NOW" button whenever a newer release ships.
-    - Verifies every update with built-in SHA-256 checksum validation before
-      installing (Windows silent in-place Inno Setup update + auto-relaunch;
-      Linux atomic AppImage swap + relaunch), leaving your ROM, saves,
-      settings, and HD texture packs completely untouched.
-  * Includes all v0.3.0 & v0.2.x updates: RT64 Fullscreen / [F2] display freeze
-    deadlock fix, <=3x FSR upscale clamping on 4K displays, Controller Pak
-    auto-load for instant CONTINUE after restart/crash, Scorpion Boss (l2a2_t)
-    & Police Chopper Chase (l3a1_t) verified, True 16:9 Widescreen Expand,
-    Level 3 transition fix, FPS-decoupled WASAPI / SDL2 audio, instant Alt+F4
-    exit, and streamlined 5-tab ROM Setup launcher.
+- This is a fan recompilation (v1.0.0). Keep backups of your saves.
+- What's new in v1.0.0:
+  * Silky-Smooth 180+ FPS Interpolation & Stutter Elimination:
+    - Fixed full-level / "New York" sign vanishing flashes in RT64's view-proj
+      matrix decomposition and rigid-body interpolation during camera turns and
+      opening cutscenes.
+    - Unlocked opening cutscene & gameplay interpolation so buildings glide
+      smoothly with zero 30Hz hitching.
+  * True 16:9 Widescreen Culling & Draw Distance / Fog Scaling:
+    - Widened both the 3D frustum plane culler and the 2D XZ convex-hull world
+      chunk culler so far-right rooftop ledges and neighboring buildings never
+      pop in/out when turning the camera in 16:9 widescreen.
+    - Added live-toggleable Draw Distance & Fog scaling (1.0x - 2.5x) in both
+      SpideyLauncher and the [F2] in-game menu, and removed the distorted FOV
+      override for clean authentic framing.
+  * Cutscene & HUD Reliability Fixes:
+    - Fixed Black Cat / tip-item cutscene crash (0xC0000005 in RT64 buffer
+      uploader) via bounds-checked transform indexing and guarded matrix reads.
+    - Fixed the Spidey Compass arrow intermittently disappearing by clearing
+      inherited backface-culling / alpha-compare / prim-depth / cycle-type
+      state, clamping its ortho depth to z=0, and assigning a dedicated stable
+      RT64 transform ID.
+  * Safe Background / Alt+Tab Input Blocking (Windows & Linux):
+    - Completely ignores keyboard, controller, chord, hotkey, and rumble inputs
+      whenever the game window loses focus (Alt+Tab, minimized, or typing in
+      another window), preventing accidental menu actions or save overwrites.
+  * Includes all v0.3.x & v0.2.x features: Built-in one-click auto-updater with
+    SHA-256 verification, Controller Pak auto-load for instant CONTINUE, 16:9
+    widescreen, FPS-decoupled WASAPI / SDL2 audio, and instant Alt+F4 exit.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject

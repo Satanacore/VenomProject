@@ -78,7 +78,6 @@ static const std::string kGameUiDir    = spidey_path("assets/game_ui");
 struct GameSettings {
     bool  fullscreen           = false;
     int   aspect_mode          = 1;     // 0=4:3, 1=16:9 Expand
-    float fov_degrees          = 60.0f; // 60..90 deg (60 = Vanilla)
     float draw_distance_mult   = 1.0f;  // 1.0..2.5x Draw Distance & Fog
     int   res_scale            = 0;     // 0=Auto, 1..16 = 1x..16x (up to 8K SSAA + AMD FSR 1.0)
     int   msaa_mode            = 1;     // 0=Off, 1=2x, 2=4x, 3=8x
@@ -353,7 +352,6 @@ static bool load_game_settings() {
         in >> j;
         g_gs.fullscreen           = j.value("fullscreen", g_gs.fullscreen);
         g_gs.aspect_mode          = std::clamp(j.value("aspect_mode", g_gs.aspect_mode), 0, 1);
-        g_gs.fov_degrees          = std::clamp(j.value("fov_degrees", g_gs.fov_degrees), 60.0f, 90.0f);
         g_gs.draw_distance_mult   = std::clamp(j.value("draw_distance_mult", g_gs.draw_distance_mult), 1.0f, 2.5f);
         g_gs.res_scale            = std::clamp(j.value("res_scale", g_gs.res_scale), 0, 16);
         g_gs.msaa_mode            = std::clamp(j.value("msaa_mode", g_gs.msaa_mode), 0, 3);
@@ -413,7 +411,6 @@ static bool save_game_settings(const char* toast = nullptr) {
     nlohmann::json j;
     j["fullscreen"]           = g_gs.fullscreen;
     j["aspect_mode"]          = g_gs.aspect_mode;
-    j["fov_degrees"]          = g_gs.fov_degrees;
     j["draw_distance_mult"]   = g_gs.draw_distance_mult;
     j["res_scale"]            = g_gs.res_scale;
     j["msaa_mode"]            = g_gs.msaa_mode;
@@ -1233,12 +1230,6 @@ static void draw_page_graphics() {
         ImGui::TextColored(
             wide_on ? ImVec4(0.40f, 0.94f, 0.56f, 1.0f) : ImVec4(0.68f, 0.73f, 0.82f, 1.0f),
             "(%s)", wide_on ? "16:9" : "4:3");
-    }
-
-    ImGui::SetNextItemWidth(combo_w);
-    if (ImGui::SliderFloat("Field of View", &g_gs.fov_degrees, 60.0f, 90.0f, "%.0f deg")) {
-        g_gs.fov_degrees = std::clamp(g_gs.fov_degrees, 60.0f, 90.0f);
-        dirty = true;
     }
 
     {
@@ -2094,6 +2085,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         1280, 820,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
     );
+    spidey_input_set_window(win);
     SDL_SetWindowMinimumSize(win, 1060, 680);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);

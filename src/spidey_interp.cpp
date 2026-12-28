@@ -23,12 +23,17 @@ namespace {
 static constexpr int kMaxDlDepth = 32;
 
 static RT64::GBIFunction s_orig_mtx        = nullptr;
+static RT64::GBIFunction s_orig_vtx        = nullptr;
 static RT64::GBIFunction s_orig_dl         = nullptr;
 static RT64::GBIFunction s_orig_enddl      = nullptr;
 static RT64::GBIFunction s_orig_setscissor = nullptr;
 static RT64::GBIFunction s_orig_fillrect   = nullptr;
 static RT64::GBIFunction s_orig_movemem    = nullptr;
 static RT64::GBIFunction s_orig_moveword   = nullptr;
+
+// Physical RDRAM address of the 4-vertex Spidey Compass directional arrow mesh (0x800E5E08).
+static constexpr uint32_t kCompassArrowVtxPhys = 0x000E5E08u;
+static constexpr uint32_t kCompassArrowMtxId   = 0x7000C001u;
 
 // Per-display-list-execution shadow state (runs on the single graphics/DL thread under send_dl mutex)
 static uint32_t s_dl_addr_stack[kMaxDlDepth]{};
@@ -100,6 +105,38 @@ static void spidey_gbi_enddl(RT64::State* state, RT64::DisplayList** dl) {
     if (s_orig_enddl) s_orig_enddl(state, dl);
 }
 
+static bool peek_is_compass_arrow_mtx(RT64::State* state, RT64::DisplayList* cur_dl) {
+    if (!state || !state->rsp || !cur_dl) return false;
+    // FUN_80029e60 emits G_MTX MODELVIEW|LOAD followed by 7 RDP/RSP commands and G_VTX 0x800E5E08.
+    for (int step = 1; step <= 12; ++step) {
+        RT64::DisplayList* nxt = cur_dl + step;
+        uint8_t op = static_cast<uint8_t>(nxt->w0 >> 24);
+        if (op == 0xDFu || op == 0xDAu || op == 0xDEu) break;
+        if (op == F3DEX2_G_VTX) {
+            uint32_t phys = state->rsp->fromSegmentedMasked(nxt->w1) & 0x00FFFFFFu;
+            return (phys == kCompassArrowVtxPhys);
+        }
+    }
+    return false;
+}
+
+static void spidey_gbi_vtx(RT64::State* state, RT64::DisplayList** dl) {
+    if (state && state->rsp && state->rdp && dl && *dl) {
+        const uint32_t phys = state->rsp->fromSegmentedMasked((*dl)->w1) & 0x00FFFFFFu;
+        if (phys == kCompassArrowVtxPhys) {
+            // FUN_80029e60 omits clearing G_CULL_BACK (0x0400), G_AC_THRESHOLD / G_ZS_PRIM
+            // (otherModeL bits 0..2), and G_CYC_1CYCLE (otherModeH bits 20..21). Whenever the
+            // last 3D draw before the HUD left G_CULL_BACK, G_ZS_PRIM, G_AC_THRESHOLD, or
+            // 2-cycle/copy mode enabled, the 2-triangle compass arrow vanished completely.
+            // Force clean, cull-free 1-cycle 2D HUD state immediately before loading arrow vertices.
+            state->rsp->modifyGeometryMode(~(state->rsp->cullBothMask | 0x001F0001u), 0x00200004u);
+            state->rsp->setOtherModeH(2u, G_MDSFT_CYCLETYPE, G_CYC_1CYCLE);
+            state->rsp->setOtherModeL(3u, 0u, G_AC_NONE | G_ZS_PIXEL);
+        }
+    }
+    if (s_orig_vtx) s_orig_vtx(state, dl);
+}
+
 static void spidey_gbi_mtx(RT64::State* state, RT64::DisplayList** dl) {
     if (state && state->rsp && dl && *dl) {
         const uint8_t raw_params = static_cast<uint8_t>((*dl)->p0(0, 8));
@@ -133,13 +170,13 @@ static void spidey_gbi_mtx(RT64::State* state, RT64::DisplayList** dl) {
             );
         } else {
             // ModelView matrix: buildings, rooftops, Spider-Man bones, enemies, props.
-            // Use G_EX_ID_AUTO + G_EX_ORDER_AUTO with decomposed rigid interpolation so RT64's
-            // mesh/texture call-hash + closest-transform matcher tracks every building seamlessly
-            // across Spider-Man's double-buffered DL pool (0x8010EEA8 / 0x80118B08) and frustum
-            // culling shifts — eliminating building stutter when turning the camera!
+            // Give the Spidey Compass arrow (0x800E5E08) a dedicated stable matrix ID so it
+            // smoothly interpolates rotation at high refresh rates and NEVER cross-matches with
+            // other untextured 2-triangle orthographic HUD elements.
+            const bool is_compass = peek_is_compass_arrow_mtx(state, *dl);
             s_cur_tagged_world++;
             state->rsp->matrixId(
-                G_EX_ID_AUTO,
+                is_compass ? kCompassArrowMtxId : G_EX_ID_AUTO,
                 /*push=*/false,
                 /*proj=*/false,
                 /*decompose=*/true,
@@ -152,7 +189,7 @@ static void spidey_gbi_mtx(RT64::State* state, RT64::DisplayList** dl) {
                 /*vtc=*/G_EX_COMPONENT_SKIP,
                 /*tile=*/G_EX_COMPONENT_AUTO,
                 /*lookat=*/G_EX_COMPONENT_AUTO,
-                /*order=*/G_EX_ORDER_AUTO,
+                /*order=*/is_compass ? G_EX_ORDER_LINEAR : G_EX_ORDER_AUTO,
                 /*aspect=*/G_EX_ASPECT_AUTO,
                 /*editable=*/G_EX_EDIT_NONE,
                 /*idIsAddress=*/false,
@@ -270,6 +307,7 @@ void spidey_interp_hook_gbi(RT64::GBI* gbi) {
     if (!gbi) return;
     RT64::GBI_EXTENDED::initialize();
     s_orig_mtx        = gbi->map[F3DEX2_G_MTX];
+    s_orig_vtx        = gbi->map[F3DEX2_G_VTX];
     s_orig_dl         = gbi->map[F3DEX2_G_DL];
     s_orig_enddl      = gbi->map[F3DEX2_G_ENDDL];
     s_orig_setscissor = gbi->map[0xEDu]; // G_SETSCISSOR
@@ -278,6 +316,7 @@ void spidey_interp_hook_gbi(RT64::GBI* gbi) {
     s_orig_moveword   = gbi->map[F3DEX2_G_MOVEWORD];
 
     gbi->map[F3DEX2_G_MTX]      = &spidey_gbi_mtx;
+    gbi->map[F3DEX2_G_VTX]      = &spidey_gbi_vtx;
     gbi->map[F3DEX2_G_DL]       = &spidey_gbi_dl;
     gbi->map[F3DEX2_G_ENDDL]    = &spidey_gbi_enddl;
     gbi->map[0xEDu]             = &spidey_gbi_setscissor;
