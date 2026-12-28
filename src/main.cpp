@@ -218,6 +218,10 @@ public:
                 s_f3dex2.ucode = RT64::GBIUCode::F3DEX2;
                 RT64::GBI_RDP::setup(&s_f3dex2, true);
                 RT64::GBI_F3DEX2::setup(&s_f3dex2);
+                // Spider-Man (2000) N64 runs on "RSP Gfx ucode F3DEX.NoN fifo 2.08" (no near-plane clipping).
+                // Enabling NoN clamps negative clip-Z instead of discarding it, fixing both the 2D ortho
+                // Spidey Compass arrow (z=100 -> clipZ=-100) and close-up building/wall polygons!
+                s_f3dex2.flags.NoN = true;
                 spidey_interp_hook_gbi(&s_f3dex2);
             }
             app->interpreter->hleGBI = &s_f3dex2;
@@ -1273,6 +1277,7 @@ int main(int argc, char** argv) {
     cfg.gfx_callbacks.create_window = [](ultramodern::gfx_callbacks_t::gfx_data_t) -> ultramodern::renderer::WindowHandle {
         g_window_thread_id = std::this_thread::get_id();
         g_sdl_window = SDL_CreateWindow("Spider-Man (2000) - N64 HD Recompilation", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+        spidey_input_set_window(g_sdl_window);
         SDL_SetCursor(SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW));
 #ifdef _WIN32
         SDL_SysWMinfo wmInfo{}; SDL_VERSION(&wmInfo.version); SDL_GetWindowWMInfo(g_sdl_window, &wmInfo);

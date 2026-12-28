@@ -85,6 +85,7 @@ static const std::string kGameUiDir    = spidey_asset_path("assets/game_ui");
 struct GameSettings {
     bool  fullscreen           = false;
     int   aspect_mode          = 1;     // 0=4:3, 1=16:9 Expand
+    float draw_distance_mult   = 1.0f;  // 1.0..2.5x Draw Distance & Fog
     int   res_scale            = 0;     // 0=Auto, 1..16 = 1x..16x (up to 8K SSAA + AMD FSR 1.0)
     int   msaa_mode            = 1;     // 0=Off, 1=2x, 2=4x, 3=8x
     bool  triple_buffering     = true;
@@ -406,6 +407,7 @@ static bool load_game_settings() {
         in >> j;
         g_gs.fullscreen           = j.value("fullscreen", g_gs.fullscreen);
         g_gs.aspect_mode          = std::clamp(j.value("aspect_mode", g_gs.aspect_mode), 0, 1);
+        g_gs.draw_distance_mult   = std::clamp(j.value("draw_distance_mult", g_gs.draw_distance_mult), 1.0f, 2.5f);
         g_gs.res_scale            = std::clamp(j.value("res_scale", g_gs.res_scale), 0, 16);
         g_gs.msaa_mode            = std::clamp(j.value("msaa_mode", g_gs.msaa_mode), 0, 3);
         g_gs.triple_buffering     = j.value("triple_buffering", g_gs.triple_buffering);
@@ -464,6 +466,7 @@ static bool save_game_settings(const char* toast = nullptr) {
     nlohmann::json j;
     j["fullscreen"]           = g_gs.fullscreen;
     j["aspect_mode"]          = g_gs.aspect_mode;
+    j["draw_distance_mult"]   = g_gs.draw_distance_mult;
     j["res_scale"]            = g_gs.res_scale;
     j["msaa_mode"]            = g_gs.msaa_mode;
     j["triple_buffering"]     = g_gs.triple_buffering;
@@ -1257,10 +1260,10 @@ static void draw_page_graphics() {
     float half_w = (avail_w - 14.0f) * 0.5f;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("CardDispFG", ImVec2(half_w, 386.0f), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("CardDispFG", ImVec2(half_w, 424.0f), false, ImGuiWindowFlags_NoScrollbar);
     {
         ImVec2 c0 = ImGui::GetWindowPos();
-        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 386.0f),
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 424.0f),
             IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
             IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(95, 165, 255, 210));
     }
@@ -1316,6 +1319,22 @@ static void draw_page_graphics() {
             "(%s)", wide_on ? "16:9" : "4:3");
     }
 
+    {
+        const float dd_vals[] = { 1.0f, 1.5f, 2.0f, 2.5f };
+        const char* dd_items[] = { "1.0x (Vanilla)", "1.5x (Extended)", "2.0x (Far)", "2.5x (Max)" };
+        int dd_idx = 0;
+        float best_diff = 99.0f;
+        for (int di = 0; di < 4; ++di) {
+            float d = std::abs(g_gs.draw_distance_mult - dd_vals[di]);
+            if (d < best_diff) { best_diff = d; dd_idx = di; }
+        }
+        ImGui::SetNextItemWidth(combo_w);
+        if (ImGui::Combo("Draw Distance", &dd_idx, dd_items, 4)) {
+            g_gs.draw_distance_mult = dd_vals[dd_idx];
+            dirty = true;
+        }
+    }
+
     const char* fg_items[] = {
         "Off - Native 30 FPS", "60 FPS (2x Interp)", "120 FPS (4x Interp)",
         "180 FPS (6x Interp)", "240 FPS (8x Interp)", "Auto Refresh Rate"
@@ -1338,10 +1357,10 @@ static void draw_page_graphics() {
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("CardPostFX", ImVec2(half_w, 386.0f), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("CardPostFX", ImVec2(half_w, 424.0f), false, ImGuiWindowFlags_NoScrollbar);
     {
         ImVec2 c0 = ImGui::GetWindowPos();
-        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 386.0f),
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + half_w, c0.y + 424.0f),
             IM_COL32(10, 15, 30, 214), IM_COL32(6, 9, 20, 232),
             IM_COL32(150, 175, 230, 190), 1.05f, IM_COL32(235, 175, 72, 210));
     }
@@ -2181,6 +2200,7 @@ int main(int argc, char** argv) {
         1280, 820,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
     );
+    spidey_input_set_window(win);
     SDL_SetWindowMinimumSize(win, 1060, 680);
     SDL_RaiseWindow(win);
     SDL_Renderer* ren = nullptr;

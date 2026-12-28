@@ -18,6 +18,107 @@ index 55b5d67..62e1b49 100644
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples2XPS.hlsl" "-D SAMPLES_2X")
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples4XPS.hlsl" "-D SAMPLES_4X")
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples8XPS.hlsl" "-D SAMPLES_8X")
+diff --git a/src/common/rt64_math.cpp b/src/common/rt64_math.cpp
+index c20fb51..8fa91ef 100644
+--- a/src/common/rt64_math.cpp
++++ b/src/common/rt64_math.cpp
+@@ -15,7 +15,7 @@ namespace RT64 {
+ 
+     bool matrixIsNaN(const hlslpp::float4x4 &m) {
+         for (uint32_t i = 0; i < 4; i++) {
+-            if (hlslpp::any(hlslpp::isnan(m[i]))) {
++            if (hlslpp::any(hlslpp::isnan(m[i])) || hlslpp::any(hlslpp::isinf(m[i]))) {
+                 return true;
+             }
+         }
+@@ -52,12 +52,23 @@ namespace RT64 {
+         v[2][2] = -vp[2][3];
+         v[3][2] = -vp[3][3];
+ 
+-        p[2][2] = vp[0][2] / v[0][2];
++        // Solve p[2][2] via 3-row least-squares across the unit forward vector (v[0..2][2])
++        // instead of vp[0][2] / v[0][2], which divides by ~0 and amplifies N64 s15.16 fixed-point
++        // quantization error whenever the camera faces North/South along world +-Z!
++        const float zNum = v[0][2] * vp[0][2] + v[1][2] * vp[1][2] + v[2][2] * vp[2][2];
++        const float zDen = v[0][2] * v[0][2] + v[1][2] * v[1][2] + v[2][2] * v[2][2];
++        p[2][2] = (zDen > 1e-8f) ? (zNum / zDen) : 0.0f;
+         p[3][2] = vp[3][2] - p[2][2] * v[3][2];
+ 
+         p[0][0] = sqrtf(sqr(vp[0][0]) + sqr(vp[1][0]) + sqr(vp[2][0]));
+         p[1][1] = sqrtf(sqr(vp[0][1]) + sqr(vp[1][1]) + sqr(vp[2][1]));
+ 
++        if ((p[0][0] < 1e-6f) || (p[1][1] < 1e-6f) || (zDen <= 1e-8f)) {
++            v = hlslpp::float4x4::identity();
++            p = vp;
++            return;
++        }
++
+         v[0][0] = vp[0][0] / p[0][0];
+         v[1][0] = vp[1][0] / p[0][0];
+         v[2][0] = vp[2][0] / p[0][0];
+@@ -147,7 +158,19 @@ namespace RT64 {
+     }
+ 
+     bool isMatrixViewProj(const hlslpp::float4x4 &m) {
+-        return (abs(m[3][3]) >= 1e-6f) && (abs(1.0f - m[3][3]) >= 1e-6f);
++        // Pure perspective has col3 = (0, 0, -1, 0); pure ortho has col3 = (0, 0, 0, 1).
++        // Combined View*PerspectiveProj has ||col3.xyz|| ~= 1 and either rotated col3.xyz != (0, 0, -1)
++        // or translated m[3][3] != 0. Checking col3.xyz prevents false negatives when dot(camPos, camFwd)
++        // crosses 0 or -1 (m[3][3] == 0 or 1) and also enables clean decomposition of skybox ViewProj.
++        const float wDirLenSq = m[0][3] * m[0][3] + m[1][3] * m[1][3] + m[2][3] * m[2][3];
++        if (wDirLenSq > 0.25f) {
++            const bool isPurePersp = (fabsf(m[0][3]) < 1e-5f) && (fabsf(m[1][3]) < 1e-5f) &&
++                                     (fabsf(m[2][3] + 1.0f) < 1e-4f) && (fabsf(m[3][3]) < 1e-5f);
++            if (!isPurePersp) {
++                return true;
++            }
++        }
++        return (fabsf(m[3][3]) >= 1e-6f) && (fabsf(1.0f - m[3][3]) >= 1e-6f);
+     }
+ 
+     hlslpp::float4x4 lerpMatrix(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b, float t) {
+@@ -442,21 +465,31 @@ namespace RT64 {
+         }
+ 
+         if (lerpRotation) {
+-            if (float(dot(a.rotation, b.rotation)) > 0.0f) {
+-                if (useSlerp) {
+-                    ret.rotation = slerp(a.rotation, b.rotation, 1.0f - weight);
++            hlslpp::quaternion qa = a.rotation;
++            hlslpp::quaternion qb = b.rotation;
++            float cosTheta = float(dot(qa, qb));
++            if (cosTheta < 0.0f) {
++                qb = -qb;
++                cosTheta = -cosTheta;
++            }
++            if (useSlerp && (cosTheta < 0.9995f)) {
++                const float clampedCos = (cosTheta > 1.0f) ? 1.0f : ((cosTheta < -1.0f) ? -1.0f : cosTheta);
++                const float theta = acosf(clampedCos);
++                const float sinTheta = sinf(theta);
++                if (sinTheta > 1e-5f) {
++                    const float s0 = sinf((1.0f - weight) * theta) / sinTheta;
++                    const float s1 = sinf(weight * theta) / sinTheta;
++                    ret.rotation.x = float(qa.x) * s0 + float(qb.x) * s1;
++                    ret.rotation.y = float(qa.y) * s0 + float(qb.y) * s1;
++                    ret.rotation.z = float(qa.z) * s0 + float(qb.z) * s1;
++                    ret.rotation.w = float(qa.w) * s0 + float(qb.w) * s1;
+                 }
+                 else {
+-                    ret.rotation = lerp(a.rotation, b.rotation, weight);
++                    ret.rotation = lerp(qa, qb, weight);
+                 }
+             }
+             else {
+-                if (useSlerp) {
+-                    ret.rotation = slerp(a.rotation, -b.rotation, 1.0f - weight);
+-                }
+-                else {
+-                    ret.rotation = lerp(a.rotation, -b.rotation, weight);
+-                }
++                ret.rotation = lerp(qa, qb, weight);
+             }
+             ret.rotation = normalize(ret.rotation);
+         }
 diff --git a/src/contrib/fidelityfx_sdk_v24/api/include/dx12/ffx_api_dx12.h b/src/contrib/fidelityfx_sdk_v24/api/include/dx12/ffx_api_dx12.h
 new file mode 100644
 index 0000000..1b71180
@@ -2821,7 +2922,7 @@ index 6c83fe0..8220a25 100644
  #   if RT_ENABLED
          RaytracingConfiguration rtConfig;
 diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
-index 87392d0..c8431ad 100644
+index 87392d0..1da9187 100644
 --- a/src/hle/rt64_game_frame.cpp
 +++ b/src/hle/rt64_game_frame.cpp
 @@ -331,8 +331,21 @@ namespace RT64 {
@@ -2873,7 +2974,99 @@ index 87392d0..c8431ad 100644
                  }
              }
  
-@@ -584,7 +607,9 @@ namespace RT64 {
+@@ -517,6 +540,41 @@ namespace RT64 {
+         tileCheckSet.clear();
+         lookAtCheckSet.clear();
+ 
++        // SpideyHD: Build per-world-transform primary texture hash so Pass-1 and Pass-2
++        // never cross-match distinct buildings/surfaces that happen to share triangleCount.
++        const size_t curWtSizeAll = firstCurWorkload.drawData.worldTransforms.size();
++        const size_t prevWtSizeAll = firstPrevWorkload.drawData.worldTransforms.size();
++        thread_local std::vector<uint64_t> curTransformTexHash;
++        thread_local std::vector<uint64_t> prevTransformTexHash;
++        curTransformTexHash.assign(curWtSizeAll, 0);
++        prevTransformTexHash.assign(prevWtSizeAll, 0);
++        for (const auto &curIt : curCallHashMap) {
++            const GameIndices::Projection &pi = curScene.projections[curIt.second.sceneProjIndex];
++            if (pi.workloadIndex != firstCurProjIndices.workloadIndex) continue;
++            const GameCall &c = firstCurWorkload.fbPairs[pi.fbPairIndex].projections[pi.projectionIndex].gameCalls[curIt.second.callIndex];
++            if (c.callDesc.tileCount > 0 && c.callDesc.tileIndex < firstCurWorkload.drawData.callTiles.size()) {
++                const uint64_t th = firstCurWorkload.drawData.callTiles[c.callDesc.tileIndex].tmemHashOrID;
++                if (th != 0) {
++                    for (uint32_t w = c.callDesc.minWorldMatrix; w <= c.callDesc.maxWorldMatrix && w < curWtSizeAll; w++) {
++                        if (curTransformTexHash[w] == 0) curTransformTexHash[w] = th;
++                    }
++                }
++            }
++        }
++        for (const auto &prevIt : prevCallHashMap) {
++            const GameIndices::Projection &pi = prevScene.projections[prevIt.second.sceneProjIndex];
++            if (pi.workloadIndex != firstPrevProjIndices.workloadIndex) continue;
++            const GameCall &c = firstPrevWorkload.fbPairs[pi.fbPairIndex].projections[pi.projectionIndex].gameCalls[prevIt.second.callIndex];
++            if (c.callDesc.tileCount > 0 && c.callDesc.tileIndex < firstPrevWorkload.drawData.callTiles.size()) {
++                const uint64_t th = firstPrevWorkload.drawData.callTiles[c.callDesc.tileIndex].tmemHashOrID;
++                if (th != 0) {
++                    for (uint32_t w = c.callDesc.minWorldMatrix; w <= c.callDesc.maxWorldMatrix && w < prevWtSizeAll; w++) {
++                        if (prevTransformTexHash[w] == 0) prevTransformTexHash[w] = th;
++                    }
++                }
++            }
++        }
++
+         // Traverse the map and fill the set with all the combinations of transforms to check.
+         for (std::pair<uint64_t, GameCallMap> curIt : curCallHashMap) {
+             auto prevRange = prevCallHashMap.equal_range(curIt.first);
+@@ -533,7 +591,17 @@ namespace RT64 {
+                 const GameCall &prevCall = prevProj.gameCalls[prevIt->second.callIndex];
+                 const uint32_t curWorldMatrixCount = (curCall.callDesc.maxWorldMatrix - curCall.callDesc.minWorldMatrix) + 1;
+                 const uint32_t prevWorldMatrixCount = (prevCall.callDesc.maxWorldMatrix - prevCall.callDesc.minWorldMatrix) + 1;
+-                if ((curWorldMatrixCount == prevWorldMatrixCount) && curIt.second.doTransformMatching && prevIt->second.doTransformMatching) {
++                bool texCompatible = true;
++                if (curCall.callDesc.tileCount > 0 && prevCall.callDesc.tileCount > 0 &&
++                    curCall.callDesc.tileIndex < curWorkload.drawData.callTiles.size() &&
++                    prevCall.callDesc.tileIndex < prevWorkload.drawData.callTiles.size()) {
++                    const uint64_t curTh = curWorkload.drawData.callTiles[curCall.callDesc.tileIndex].tmemHashOrID;
++                    const uint64_t prevTh = prevWorkload.drawData.callTiles[prevCall.callDesc.tileIndex].tmemHashOrID;
++                    if (curTh != 0 && prevTh != 0 && curTh != prevTh) {
++                        texCompatible = false;
++                    }
++                }
++                if (texCompatible && (curWorldMatrixCount == prevWorldMatrixCount) && curIt.second.doTransformMatching && prevIt->second.doTransformMatching) {
+                     for (uint32_t w = 0; w < curWorldMatrixCount; w++) {
+                         const uint32_t curWorldMatrix = curCall.callDesc.minWorldMatrix + w;
+                         const uint32_t curGroupIndex = curWorkload.drawData.worldTransformGroups[curWorldMatrix];
+@@ -581,10 +649,40 @@ namespace RT64 {
+         const RigidBody *prevRigidBody;
+         const hlslpp::float4x4 &firstCurViewProj = firstCurWorkload.drawData.viewProjTransforms[firstCurProj.transformsIndex];
+         const hlslpp::float4x4 &firstPrevViewProj = firstPrevWorkload.drawData.viewProjTransforms[firstPrevProj.transformsIndex];
++        const bool isPerspectiveScene = (firstCurProj.type == Projection::Type::Perspective) && (firstPrevProj.type == Projection::Type::Perspective);
++
++        auto invertAffine = [](const hlslpp::float4x4 &m, hlslpp::float4x4 &outInv) -> bool {
++            const hlslpp::float3x3 a = extract3x3(m);
++            const float det = float(hlslpp::determinant(a));
++            if (!std::isfinite(det) || fabsf(det) < 1e-8f) {
++                return false;
++            }
++            const hlslpp::float3x3 invA = hlslpp::inverse(a);
++            const hlslpp::float3 invT = -hlslpp::mul(m[3].xyz, invA);
++            outInv = hlslpp::float4x4(
++                hlslpp::float4(invA[0], 0.0f),
++                hlslpp::float4(invA[1], 0.0f),
++                hlslpp::float4(invA[2], 0.0f),
++                hlslpp::float4(invT, 1.0f)
++            );
++            return !matrixIsNaN(outInv);
++        };
++
++        auto rotDiff3x3 = [](const hlslpp::float4x4 &a, const hlslpp::float4x4 &b) -> float {
++            const hlslpp::float3x3 ra = rotationFrom3x3(extract3x3(a));
++            const hlslpp::float3x3 rb = rotationFrom3x3(extract3x3(b));
++            const float d0 = 1.0f - float(hlslpp::dot(ra[0], rb[0]));
++            const float d1 = 1.0f - float(hlslpp::dot(ra[1], rb[1]));
++            const float d2 = 1.0f - float(hlslpp::dot(ra[2], rb[2]));
++            return std::max({ fabsf(d0), fabsf(d1), fabsf(d2) });
++        };
++
          for (const IndexPair &indices : transformCheckSet) {
              const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[indices.first];
              const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[indices.second];
@@ -2884,16 +3077,121 @@ index 87392d0..c8431ad 100644
  
              TransformMatchResult matchResult = computeTransformMatch(curTransform, firstCurViewProj, prevTransform, firstPrevViewProj, prevRigidBody);
              if (matchResult.valid) {
-@@ -606,6 +631,113 @@ namespace RT64 {
+@@ -592,6 +690,96 @@ namespace RT64 {
+             }
+         }
+ 
++        // SpideyHD: Estimate consensus camera rigid delta dV (cur = mul(prev, dV)) across
++        // Pass-1 candidates in Perspective scenes. Static NYC buildings satisfy cur == mul(prev, dV)
++        // to sub-unit precision even during fast camera turns, allowing us to reject cross-matched
++        // buildings that would otherwise teleport/blink across the screen during 180Hz interpolation!
++        bool hasCameraDelta = false;
++        hlslpp::float4x4 cameraDelta = hlslpp::float4x4::identity();
++        if (isPerspectiveScene && matchCandidates.size() >= 3) {
++            std::stable_sort(matchCandidates.begin(), matchCandidates.end());
++            const size_t sampleCount = std::min<size_t>(matchCandidates.size(), 24);
++            const size_t checkCount = std::min<size_t>(matchCandidates.size(), 96);
++            int bestInliers = 0;
++            float bestScore = FLT_MAX;
++            for (size_t i = 0; i < sampleCount; i++) {
++                const hlslpp::float4x4 &cM = firstCurWorkload.drawData.worldTransforms[matchCandidates[i].curIndex];
++                const hlslpp::float4x4 &pM = firstPrevWorkload.drawData.worldTransforms[matchCandidates[i].prevIndex];
++                hlslpp::float4x4 invP;
++                if (!invertAffine(pM, invP)) continue;
++                const hlslpp::float4x4 candDV = hlslpp::mul(invP, cM);
++                if (matrixIsNaN(candDV)) continue;
++                // Require candidate camera delta to have near-unit scale (pure rigid camera motion)
++                const float s0 = float(hlslpp::length(candDV[0].xyz));
++                if (fabsf(s0 - 1.0f) > 0.05f) continue;
++
++                int inliers = 0;
++                float scoreSum = 0.0f;
++                for (size_t j = 0; j < checkCount; j++) {
++                    const hlslpp::float4x4 &cJ = firstCurWorkload.drawData.worldTransforms[matchCandidates[j].curIndex];
++                    const hlslpp::float4x4 &pJ = firstPrevWorkload.drawData.worldTransforms[matchCandidates[j].prevIndex];
++                    const hlslpp::float4x4 predJ = hlslpp::mul(pJ, candDV);
++                    const float pErr = float(hlslpp::length(cJ[3].xyz - predJ[3].xyz));
++                    if (pErr < 10.0f && rotDiff3x3(cJ, predJ) < 0.03f) {
++                        inliers++;
++                        scoreSum += pErr;
++                    }
++                }
++                if (inliers > bestInliers || (inliers == bestInliers && scoreSum < bestScore)) {
++                    bestInliers = inliers;
++                    bestScore = scoreSum;
++                    cameraDelta = candDV;
++                }
++            }
++            if (bestInliers >= 3) {
++                hasCameraDelta = true;
++            }
++        }
++
++        auto isCoherentPerspectivePair = [&](uint32_t curIdx, uint32_t prevIdx, bool requireTexMatch) -> bool {
++            if (!isPerspectiveScene) {
++                return true;
++            }
++            const hlslpp::float4x4 &curT = firstCurWorkload.drawData.worldTransforms[curIdx];
++            const hlslpp::float4x4 &prevT = firstPrevWorkload.drawData.worldTransforms[prevIdx];
++            const float curScale = float(hlslpp::length(curT[0].xyz));
++            const float prevScale = float(hlslpp::length(prevT[0].xyz));
++            const float maxScale = std::max(curScale, prevScale);
++            if (maxScale > 1e-5f && fabsf(curScale - prevScale) > maxScale * 0.20f) {
++                return false;
++            }
++            const uint64_t curTh = (curIdx < curTransformTexHash.size()) ? curTransformTexHash[curIdx] : 0;
++            const uint64_t prevTh = (prevIdx < prevTransformTexHash.size()) ? prevTransformTexHash[prevIdx] : 0;
++            const bool texDiffers = (curTh != 0 && prevTh != 0 && curTh != prevTh);
++            if (requireTexMatch && texDiffers) {
++                return false;
++            }
++            if (hasCameraDelta) {
++                const hlslpp::float4x4 predT = hlslpp::mul(prevT, cameraDelta);
++                const float posErr = float(hlslpp::length(curT[3].xyz - predT[3].xyz));
++                const float rErr = rotDiff3x3(curT, predT);
++                // Static world building/prop moving strictly with camera rigid motion:
++                if (posErr < 24.0f && rErr < 0.08f && !texDiffers) {
++                    return true;
++                }
++                // Pass-2 (requireTexMatch=true) is strictly for frustum-clipped static buildings/rooftops.
++                if (requireTexMatch) {
++                    return false;
++                }
++                // Pass-1 already matched exact combiner/otherMode/geometryMode/triangleCount/textureHash;
++                // allow fast dynamic entities (Spider-Man limbs, web-swings, spins, enemies, projectiles).
++                if (posErr < 180.0f && rErr < 1.25f && !texDiffers) {
++                    return true;
++                }
++                return false;
++            }
++            // Fallback when camera consensus isn't available (cutscene cut / sparse scene):
++            const float rawPosErr = float(hlslpp::length(curT[3].xyz - prevT[3].xyz));
++            const float maxPos = requireTexMatch ? 40.0f : 180.0f;
++            const float maxRot = requireTexMatch ? 0.12f : 1.25f;
++            return (rawPosErr < maxPos) && (rotDiff3x3(curT, prevT) < maxRot) && !texDiffers;
++        };
++
+         ModifiedBuffers modifiedBuffers;
+         std::stable_sort(matchCandidates.begin(), matchCandidates.end());
+         for (const MatchCandidate candidate : matchCandidates) {
+@@ -603,9 +791,115 @@ namespace RT64 {
+                 continue;
+             }
+ 
++            if (isPerspectiveScene && !isCoherentPerspectivePair(candidate.curIndex, candidate.prevIndex, false)) {
++                continue;
++            }
++
              matchTransform(firstCurWorkload, firstPrevWorkload, firstCurWorkloadMap, firstPrevWorkloadMap, candidate.curIndex, candidate.prevIndex, modifiedBuffers);
          }
  
-+        // SpideyHD: Second-pass spatial+orientation fallback for unmapped G_EX_ID_AUTO transforms.
++        // SpideyHD: Second-pass rigid-camera + texture-coherent fallback for unmapped Perspective
++        // G_EX_ID_AUTO transforms only (NEVER runs on Orthographic/HUD scenes!).
 +        // Dynamic frustum-clipped buildings/rooftops change triangleCount from tick to tick as
-+        // individual wall/edge triangles clip in and out of the viewport, causing exact-hash
-+        // call matching to miss them and snap at 30Hz. Match remaining unmapped scene transforms
-+        // using tight 3D position + orientation + scale coherence so skyscrapers glide smoothly.
-+        {
++        // individual wall/edge triangles clip in and out of the viewport; matching them strictly
++        // against the consensus camera rigid delta dV + primary texture hash keeps skyscrapers
++        // gliding smoothly at 180Hz while completely preventing cross-building blinking/teleporting.
++        if (isPerspectiveScene) {
 +            thread_local std::vector<uint32_t> curUnmapped;
 +            thread_local std::vector<uint32_t> prevUnmapped;
 +            thread_local std::vector<uint8_t> curSeen;
@@ -2955,29 +3253,23 @@ index 87392d0..c8431ad 100644
 +                matchCandidates.clear();
 +                for (uint32_t curIdx : curUnmapped) {
 +                    const hlslpp::float4x4 &curTransform = firstCurWorkload.drawData.worldTransforms[curIdx];
-+                    const float curDist = float(hlslpp::length(curTransform[3].xyz));
-+                    const float maxPosDiff = std::max(1200.0f, curDist * 0.65f);
-+                    const float curScale = float(hlslpp::length(curTransform[0].xyz));
 +                    for (uint32_t prevIdx : prevUnmapped) {
++                        if (!isCoherentPerspectivePair(curIdx, prevIdx, true)) {
++                            continue;
++                        }
 +                        const hlslpp::float4x4 &prevTransform = firstPrevWorkload.drawData.worldTransforms[prevIdx];
-+                        // Fast squared-distance early-out before determinant/normalize/matrix work
-+                        const hlslpp::float3 dPos = curTransform[3].xyz - prevTransform[3].xyz;
-+                        const float dPosSq = float(hlslpp::dot(dPos, dPos));
-+                        if (dPosSq > (maxPosDiff * maxPosDiff * 2.25f)) {
-+                            continue;
-+                        }
-+                        const float prevScale = float(hlslpp::length(prevTransform[0].xyz));
-+                        const float maxScale = std::max(curScale, prevScale);
-+                        if (maxScale > 1e-5f && fabsf(curScale - prevScale) > maxScale * 0.25f) {
-+                            continue;
-+                        }
 +                        prevRigidBody = (firstPrevWorkloadMap != nullptr && prevIdx < firstPrevWorkloadMap->transforms.size())
 +                            ? &firstPrevWorkloadMap->transforms[prevIdx].rigidBody
 +                            : nullptr;
 +                        TransformMatchResult mr = computeTransformMatch(curTransform, firstCurViewProj, prevTransform, firstPrevViewProj, prevRigidBody);
-+                        if (mr.valid && mr.orientationDifference < 0.90f && mr.positionDifference < maxPosDiff) {
-+                            const float fallbackDiff = mr.positionDifference + mr.orientationDifference * 120.0f;
-+                            matchCandidates.emplace_back(curIdx, prevIdx, fallbackDiff);
++                        if (mr.valid) {
++                            float score = mr.positionDifference + mr.orientationDifference * 120.0f;
++                            if (hasCameraDelta) {
++                                const hlslpp::float4x4 predT = hlslpp::mul(prevTransform, cameraDelta);
++                                const float posErr = float(hlslpp::length(curTransform[3].xyz - predT[3].xyz));
++                                score = posErr + rotDiff3x3(curTransform, predT) * 150.0f;
++                            }
++                            matchCandidates.emplace_back(curIdx, prevIdx, score);
 +                        }
 +                    }
 +                }
@@ -3353,7 +3645,7 @@ index d4b64c4..2a078a1 100644
          Timestamp presentTimestamp;
          VIHistory viHistory;
 diff --git a/src/hle/rt64_rigid_body.cpp b/src/hle/rt64_rigid_body.cpp
-index fd8b3eb..9ab6a90 100644
+index fd8b3eb..04202a3 100644
 --- a/src/hle/rt64_rigid_body.cpp
 +++ b/src/hle/rt64_rigid_body.cpp
 @@ -4,6 +4,7 @@
@@ -3421,16 +3713,36 @@ index fd8b3eb..9ab6a90 100644
  
              // If scale or skew are also set to auto, use the result of rotation auto calculation for their value as well.
              if (scaleInterpolation == G_EX_COMPONENT_AUTO) {
-@@ -71,8 +85,7 @@ namespace RT64 {
+@@ -71,7 +85,6 @@ namespace RT64 {
      }
  
      void RigidBody::updatePerspective(const hlslpp::float4x4 &prevTransform, const hlslpp::float4x4 &curTransform, uint8_t perspInterpolation) {
 -        // TODO auto perspective interpolation.
--        lerpPerspective = (perspInterpolation == G_EX_COMPONENT_INTERPOLATE);
-+        lerpPerspective = (perspInterpolation == G_EX_COMPONENT_INTERPOLATE) || (perspInterpolation == G_EX_COMPONENT_AUTO);
+         lerpPerspective = (perspInterpolation == G_EX_COMPONENT_INTERPOLATE);
      }
  
-     void RigidBody::updateDecomposition(const hlslpp::float4x4 &curTransform, bool decompose) {
+@@ -90,7 +103,8 @@ namespace RT64 {
+     hlslpp::float4x4 RigidBody::lerp(float weight, const hlslpp::float4x4& fallbackPrev, const hlslpp::float4x4& fallbackCur, bool slerp) const {
+         // Return a linear component-wise interpolation of the fallback matrices if decomposition is disabled or if either decomposition is invalid.
+         if (!lerpDecompose || !transforms[0].valid || !transforms[1].valid) {
+-            return lerpMatrixComponents(fallbackPrev, fallbackCur, lerpTranslation, lerpRotation, lerpPerspective, weight);
++            hlslpp::float4x4 res = lerpMatrixComponents(fallbackPrev, fallbackCur, lerpTranslation, lerpRotation, lerpPerspective, weight);
++            return matrixIsNaN(res) ? fallbackCur : res;
+         }
+ 
+         const DecomposedTransform &prevTransform = transforms[transformIndex ^ 1];
+@@ -132,7 +146,8 @@ namespace RT64 {
+         // Lerp the two transforms.
+         lerpedTransform = lerpTransforms(prevTransformCopy, curTransform, weight, lerpTranslation, lerpRotation, lerpScale, lerpSkew, lerpPerspective, slerp);
+ 
+-        // Compose a matrix from the resultant transform.
+-        return recomposeMatrix(lerpedTransform.rotation, lerpedTransform.scale, lerpedTransform.skew, lerpedTransform.translation, lerpedTransform.perspective);
++        // Compose a matrix from the resultant transform (guard against any NaN/Inf so meshes never vanish for a frame).
++        hlslpp::float4x4 res = recomposeMatrix(lerpedTransform.rotation, lerpedTransform.scale, lerpedTransform.skew, lerpedTransform.translation, lerpedTransform.perspective);
++        return matrixIsNaN(res) ? fallbackCur : res;
+     }
+ };
+\ No newline at end of file
 diff --git a/src/hle/rt64_rsp.cpp b/src/hle/rt64_rsp.cpp
 index 1da2550..044dbee 100644
 --- a/src/hle/rt64_rsp.cpp
@@ -4733,7 +5045,7 @@ index 0000000..06073a1
 +    };
 +}
 diff --git a/src/render/rt64_projection_processor.cpp b/src/render/rt64_projection_processor.cpp
-index e842dcc..5d9d4d4 100644
+index e842dcc..514c3bd 100644
 --- a/src/render/rt64_projection_processor.cpp
 +++ b/src/render/rt64_projection_processor.cpp
 @@ -74,9 +74,12 @@ namespace RT64 {
@@ -4752,6 +5064,27 @@ index e842dcc..5d9d4d4 100644
                  }
              }
  
+@@ -123,12 +126,20 @@ namespace RT64 {
+                 adjustProjectionMatrix(adjustedPrevProj, projRatioScale);
+                 viewMatrix = rigidBody->lerp(p.curFrameWeight, *prevViewMatrix, curViewTransform, true);
+                 prevViewTransform = rigidBody->lerp(p.prevFrameWeight, *prevViewMatrix, curViewTransform, true);
++                if (matrixIsNaN(viewMatrix) || matrixIsNaN(prevViewTransform)) {
++                    viewMatrix = curViewTransform;
++                    prevViewTransform = curViewTransform;
++                }
+ 
+                 // We only interpolate the projection if the view matrix has been interpolated.
+                 const bool interpolateProjection = rigidBody->lerpTranslation || rigidBody->lerpRotation;
+                 if (interpolateProjection) {
+                     projMatrix = lerpMatrix(adjustedPrevProj, curProjTransform, p.curFrameWeight);
+                     prevProjTransform = lerpMatrix(adjustedPrevProj, curProjTransform, p.prevFrameWeight);
++                    if (matrixIsNaN(projMatrix) || matrixIsNaN(prevProjTransform)) {
++                        projMatrix = curProjTransform;
++                        prevProjTransform = curProjTransform;
++                    }
+                 }
+                 else {
+                     projMatrix = curProjTransform;
 diff --git a/src/render/rt64_render_target.cpp b/src/render/rt64_render_target.cpp
 index 81917bc..b6908fb 100644
 --- a/src/render/rt64_render_target.cpp
@@ -5003,7 +5336,7 @@ index 0848f3e..2a5665b 100644
  
                      for (const ReplacementMapAddition &addition : replacementMapAdditions) {
 diff --git a/src/render/rt64_transform_processor.cpp b/src/render/rt64_transform_processor.cpp
-index cd8004d..845cb19 100644
+index cd8004d..ebf2561 100644
 --- a/src/render/rt64_transform_processor.cpp
 +++ b/src/render/rt64_transform_processor.cpp
 @@ -39,8 +39,8 @@ namespace RT64 {
@@ -5017,6 +5350,20 @@ index cd8004d..845cb19 100644
                          const hlslpp::float4x4 &curTransform = drawData.worldTransforms[t];
                          prevMatrix = transformMap.rigidBody.lerp(p.prevFrameWeight, prevTransform, curTransform, true);
                          curMatrix = transformMap.rigidBody.lerp(p.curFrameWeight, prevTransform, curTransform, true);
+@@ -74,10 +74,12 @@ namespace RT64 {
+         uploads.clear();
+ 
+         for (uint32_t w : p.curFrame->workloads) {
+-            const bool prevFrameValid = (p.prevFrame != nullptr);
+             Workload &workload = p.workloadQueue->workloads[w];
+             const DrawData &drawData = workload.drawData;
+             DrawBuffers &drawBuffers = workload.drawBuffers;
++            const bool prevFrameValid = (p.prevFrame != nullptr) && p.curFrame->frameMap.workloads[w].mapped &&
++                                        (drawData.lerpWorldTransforms.size() >= drawData.worldTransforms.size()) &&
++                                        (drawData.prevWorldTransforms.size() >= drawData.worldTransforms.size());
+             const interop::float4x4 *worldMatrices = prevFrameValid ? drawData.lerpWorldTransforms.data() : drawData.worldTransforms.data();
+             const interop::float4x4 *prevWorldMatrices = prevFrameValid ? drawData.prevWorldTransforms.data() : drawData.worldTransforms.data();
+             const interop::float4x4 *invTWorldMatrices = drawData.invTWorldTransforms.data();
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
 index b4ff4e9..81f9040 100644
 --- a/src/render/rt64_vi_renderer.cpp

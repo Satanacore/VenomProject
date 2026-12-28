@@ -2,6 +2,7 @@
 
 #include <SDL.h>
 #ifdef _WIN32
+#include <SDL_syswm.h>
 #include <windows.h>
 #endif
 
@@ -24,6 +25,46 @@ SpideyPadSnapshot      g_snapshots[kMaxPorts]{};
 uint16_t               g_latched_buttons[kMaxPorts] = { 0, 0, 0, 0 };
 SpideyControllerStatus g_status0{};
 bool                   g_rumble_state[kMaxPorts] = { false, false, false, false };
+
+SDL_Window*            g_input_window = nullptr;
+#ifdef _WIN32
+HWND                   g_input_hwnd = nullptr;
+#endif
+std::atomic<bool>      g_window_focused{ true };
+
+static bool query_window_focused_unlocked() {
+    if (g_input_window != nullptr) {
+        const Uint32 flags = SDL_GetWindowFlags(g_input_window);
+        if ((flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0) {
+            return false;
+        }
+        if ((flags & SDL_WINDOW_INPUT_FOCUS) == 0) {
+            return false;
+        }
+#ifdef _WIN32
+        HWND fg = GetForegroundWindow();
+        if (!fg) return false;
+        if (g_input_hwnd != nullptr) {
+            if (fg != g_input_hwnd) return false;
+        } else {
+            DWORD fg_pid = 0;
+            GetWindowThreadProcessId(fg, &fg_pid);
+            if (fg_pid != GetCurrentProcessId()) return false;
+        }
+#endif
+        return true;
+    }
+
+#ifdef _WIN32
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    return fg_pid == GetCurrentProcessId();
+#else
+    return SDL_GetKeyboardFocus() != nullptr;
+#endif
+}
 
 SpideyControllerConfig g_cfg{};
 bool                   g_cfg_initialized = false;
@@ -166,7 +207,7 @@ static void read_keyboard_port0(uint16_t& btns, float& sx, float& sy) {
     int num_keys = 0;
     const Uint8* ks = SDL_GetKeyboardState(&num_keys);
     auto down = [&](SDL_Scancode sc) -> bool {
-        return ks && static_cast<int>(sc) < num_keys && ks[sc] != 0;
+        return ks != nullptr && static_cast<int>(sc) < num_keys && ks[sc] != 0;
     };
 
     float kx = 0.0f, ky = 0.0f;
@@ -181,16 +222,16 @@ static void read_keyboard_port0(uint16_t& btns, float& sx, float& sy) {
     if (std::fabs(kx) > std::fabs(sx)) sx = kx;
     if (std::fabs(ky) > std::fabs(sy)) sy = ky;
 
-    if (down(SDL_SCANCODE_RETURN))                           btns |= 0x1000u;
-    if (down(SDL_SCANCODE_SPACE) || down(SDL_SCANCODE_Z))    btns |= 0x8000u;
-    if (down(SDL_SCANCODE_X) || down(SDL_SCANCODE_J))        btns |= 0x4000u;
-    if (down(SDL_SCANCODE_LSHIFT))                           btns |= 0x2000u;
-    if (down(SDL_SCANCODE_R))                                btns |= 0x0010u;
-    if (down(SDL_SCANCODE_Q))                                btns |= 0x0020u;
-    if (down(SDL_SCANCODE_U))                                btns |= 0x0008u;
-    if (down(SDL_SCANCODE_K))                                btns |= 0x0004u;
-    if (down(SDL_SCANCODE_L) || down(SDL_SCANCODE_E))        btns |= 0x0002u;
-    if (down(SDL_SCANCODE_I))                                btns |= 0x0001u;
+    if (down(SDL_SCANCODE_RETURN))                          btns |= 0x1000u;
+    if (down(SDL_SCANCODE_SPACE) || down(SDL_SCANCODE_Z))   btns |= 0x8000u;
+    if (down(SDL_SCANCODE_X)     || down(SDL_SCANCODE_J))   btns |= 0x4000u;
+    if (down(SDL_SCANCODE_LSHIFT))                          btns |= 0x2000u;
+    if (down(SDL_SCANCODE_R))                               btns |= 0x0010u;
+    if (down(SDL_SCANCODE_Q))                               btns |= 0x0020u;
+    if (down(SDL_SCANCODE_U))                               btns |= 0x0008u;
+    if (down(SDL_SCANCODE_K))                               btns |= 0x0004u;
+    if (down(SDL_SCANCODE_L)     || down(SDL_SCANCODE_E))   btns |= 0x0002u;
+    if (down(SDL_SCANCODE_I))                               btns |= 0x0001u;
 #endif
 }
 
@@ -319,6 +360,26 @@ void spidey_input_set_menu_capture(bool captured) {
     g_menu_capture.store(captured);
 }
 
+void spidey_input_set_window(SDL_Window* window) {
+    std::lock_guard<std::mutex> lk(g_input_mtx);
+    g_input_window = window;
+#ifdef _WIN32
+    g_input_hwnd = nullptr;
+    if (window) {
+        SDL_SysWMinfo wmInfo{};
+        SDL_VERSION(&wmInfo.version);
+        if (SDL_GetWindowWMInfo(window, &wmInfo)) {
+            g_input_hwnd = wmInfo.info.win.window;
+        }
+    }
+#endif
+    g_window_focused.store(query_window_focused_unlocked());
+}
+
+bool spidey_input_has_focus() {
+    return g_window_focused.load();
+}
+
 void spidey_input_set_callbacks(
     SpideyHotkeyCallback on_quit,
     SpideyHotkeyCallback on_toggle_inspector,
@@ -373,6 +434,18 @@ void spidey_input_poll() {
             if (g_on_quit) g_on_quit();
             return;
         }
+        if (ev.type == SDL_WINDOWEVENT) {
+            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+                ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
+                g_window_focused.store(false);
+            } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                       ev.window.event == SDL_WINDOWEVENT_RESTORED ||
+                       ev.window.event == SDL_WINDOWEVENT_SHOWN) {
+                std::lock_guard<std::mutex> lk(g_input_mtx);
+                g_window_focused.store(query_window_focused_unlocked());
+            }
+        }
         if (ev.type == SDL_CONTROLLERDEVICEADDED) {
             std::lock_guard<std::mutex> lk(g_input_mtx);
             try_open_controller(ev.cdevice.which);
@@ -384,8 +457,16 @@ void spidey_input_poll() {
             continue;
         }
 
-        // Handle global hotkeys before forwarding to ImGui
+        // Handle global hotkeys before forwarding to ImGui (only when window has focus)
         if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+            bool focused_now = true;
+            {
+                std::lock_guard<std::mutex> lk(g_input_mtx);
+                focused_now = query_window_focused_unlocked();
+            }
+            if (!focused_now) {
+                continue;
+            }
             SDL_Keycode sym = ev.key.keysym.sym;
             Uint16 mod = ev.key.keysym.mod;
             if (sym == SDLK_F4 && (mod & KMOD_ALT)) {
@@ -429,6 +510,37 @@ void spidey_input_poll() {
         if (!g_cfg_initialized) {
             spidey_input_reset_defaults(g_cfg);
             g_cfg_initialized = true;
+        }
+
+        const bool window_focused = query_window_focused_unlocked();
+        g_window_focused.store(window_focused);
+
+        // When the window is unfocused (Alt+Tab, minimized, or typing in another app while
+        // in windowed mode), completely ignore all keyboard, gamepad, chord, and remap inputs
+        // and clear all latched buttons & rumble so background tasks can never control the game.
+        if (!window_focused) {
+            s_chord_prev = false;
+            for (int i = 0; i < kMaxPorts; ++i) {
+                SDL_GameController* pad = (g_pads[i] && SDL_GameControllerGetAttached(g_pads[i])) ? g_pads[i] : nullptr;
+                SpideyPadSnapshot empty_snap{};
+                empty_snap.has_gamepad = (pad != nullptr);
+                g_snapshots[i] = empty_snap;
+                g_latched_buttons[i] = 0;
+                if (pad && g_rumble_state[i]) {
+                    SDL_GameControllerRumble(pad, 0, 0, 0);
+                    g_rumble_state[i] = false;
+                }
+                if (i == 0) {
+                    g_status0.connected = (pad != nullptr);
+                    g_status0.has_rumble = (pad != nullptr && SDL_GameControllerHasRumble(pad));
+                    g_status0.name = pad ? (SDL_GameControllerName(pad) ? SDL_GameControllerName(pad) : "Gamepad") : "No Controller Detected";
+                    g_status0.raw_lx = 0.0f; g_status0.raw_ly = 0.0f;
+                    g_status0.raw_rx = 0.0f; g_status0.raw_ry = 0.0f;
+                    g_status0.raw_lt = 0.0f; g_status0.raw_rt = 0.0f;
+                    g_status0.active_n64_buttons = 0;
+                }
+            }
+            return;
         }
 
         SDL_GameController* pad0 = (g_pads[0] && SDL_GameControllerGetAttached(g_pads[0])) ? g_pads[0] : nullptr;
@@ -548,12 +660,23 @@ void spidey_input_poll() {
 SpideyPadSnapshot spidey_input_get_snapshot(int controller_num) {
     if (controller_num < 0 || controller_num >= kMaxPorts) return SpideyPadSnapshot{};
     std::lock_guard<std::mutex> lk(g_input_mtx);
+    if (!g_window_focused.load()) {
+        SpideyPadSnapshot empty{};
+        empty.has_gamepad = g_snapshots[controller_num].has_gamepad;
+        return empty;
+    }
     return g_snapshots[controller_num];
 }
 
 SpideyPadSnapshot spidey_input_consume_snapshot(int controller_num) {
     if (controller_num < 0 || controller_num >= kMaxPorts) return SpideyPadSnapshot{};
     std::lock_guard<std::mutex> lk(g_input_mtx);
+    if (!g_window_focused.load()) {
+        g_latched_buttons[controller_num] = 0;
+        SpideyPadSnapshot empty{};
+        empty.has_gamepad = g_snapshots[controller_num].has_gamepad;
+        return empty;
+    }
     SpideyPadSnapshot snap = g_snapshots[controller_num];
     snap.buttons |= g_latched_buttons[controller_num];
     g_latched_buttons[controller_num] = 0;
@@ -573,7 +696,7 @@ void spidey_input_set_rumble(int controller_num, bool rumble) {
     if (controller_num < 0 || controller_num >= kMaxPorts) return;
     std::lock_guard<std::mutex> lk(g_input_mtx);
     if (!g_pads[controller_num] || !SDL_GameControllerGetAttached(g_pads[controller_num])) return;
-    if (!g_cfg.rumble_enabled) rumble = false;
+    if (!g_cfg.rumble_enabled || !g_window_focused.load()) rumble = false;
     if (g_rumble_state[controller_num] == rumble && !rumble) return;
     g_rumble_state[controller_num] = rumble;
     if (rumble) {

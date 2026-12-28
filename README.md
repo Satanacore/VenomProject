@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v0.3.1)
+## Download & Install (v1.0.0)
 
 Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
@@ -27,12 +27,20 @@ Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v0.3.1
+### What's New in v1.0.0
 
-* **Built-In One-Click Auto-Updater in `SpideyLauncher` (Windows & Linux):**
-  * Checks GitHub Releases automatically on startup (configurable in **HOTKEYS & BG** with a manual **CHECK FOR UPDATES** button) and keeps a clean status bar pinned at the top of the launcher showing **`Your launcher and game version are current`** when up to date.
-  * When a newer release is published, the bar expands into a glowing **`UPDATE AVAILABLE`** banner with a **`RELEASE NOTES`** viewer, live MB/percentage **progress bar**, built-in **SHA-256 checksum verification**, and one-click **`UPDATE NOW`** installation & automatic relaunch — keeping your ROM, saves, settings, and HD texture packs completely untouched.
-* **Includes All v0.3.0 & v0.2.x Fixes:** Fixed RT64 Fullscreen / `[F2]` display freeze deadlock + `<= 3×` FSR clamping, automatic Controller Pak save restoration for instant **CONTINUE**, Scorpion Boss (`l2a2_t`) & Police Chopper Chase (`l3a1_t`) verified at 180 FPS, true edge-to-edge 16:9 Widescreen Mode with synced Launcher & `[F2]` toggles, Level 3 transition fix, FPS-decoupled WASAPI & SDL2 audio, and instant `Alt+F4` exit.
+* **Silky-Smooth High-FPS Interpolation & Zero Vanishing Flashes:**
+  * Fixed full-level and "New York" sign vanishing flashes in RT64's view-projection decomposition and rigid-body interpolation during fast turns and opening cutscenes.
+  * Unlocked smooth high-refresh-rate interpolation across opening cutscenes and gameplay with zero 30 Hz building hitching.
+* **True 16:9 Widescreen Frustum Culling & Draw Distance / Fog Scaling:**
+  * Widened both the 3D frustum plane culler and the 2D XZ convex-hull world chunk culler so far-edge rooftops and neighboring buildings never pop in/out in 16:9 widescreen.
+  * Added live Draw Distance & Fog scaling (`1.0×`–`2.5×`) synced between `SpideyLauncher` and the `[F2]` in-game menu, and removed the distorted FOV override.
+* **Black Cat Cutscene Crash & Spidey Compass Arrow Fixes:**
+  * Fixed the tip-item / Black Cat cutscene crash (`0xC0000005` in RT64's transform/buffer uploader).
+  * Fixed the Spidey Compass directional arrow intermittently rendering blank by clearing inherited backface-culling / alpha-compare / prim-depth / cycle-type state, clamping its ortho depth to `z = 0`, and assigning a dedicated stable RT64 transform ID.
+* **Background / Alt+Tab Input Protection (Windows & Linux):**
+  * Keyboard, gamepad, Back+Start chord, hotkeys, and rumble are now completely ignored whenever the game window loses focus (Alt+Tab, minimized, or typing in another app in windowed mode), preventing accidental menu actions or save overwrites.
+* **Includes All Previous Releases:** Built-in one-click SHA-256-verified auto-updater in `SpideyLauncher`, Controller Pak auto-load for instant **CONTINUE**, FPS-decoupled WASAPI / SDL2 audio, and instant `Alt+F4` exit.
 
 Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 

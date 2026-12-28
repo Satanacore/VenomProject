@@ -12,6 +12,7 @@ struct SpideySettings {
     // Display
     bool fullscreen = false;
     int  aspect_mode = 1;            // 0 = 4:3 Original, 1 = 16:9 Widescreen Expand
+    float draw_distance_mult = 1.0f; // 1.0 .. 2.5 Draw Distance & Fog Push-Back Multiplier (1.0 = Vanilla)
     int  res_scale = 0;              // 0 = Auto Window Scale (Recommended), 1..16 = 1x..16x N64 Scale (up to 8K SSAA + AMD FSR)
     int  msaa_mode = 1;              // 0 = Off, 1 = 2x (Recommended), 2 = 4x, 3 = 8x
     bool triple_buffering = true;
@@ -67,6 +68,15 @@ void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_updat
 // Dynamic Outdoor Time-of-Day tracking (synced with Windows local machine clock)
 void spidey_tod_set_level_name(const char* name);
 void spidey_tod_update(uint32_t cur_screen_id);
+uint32_t spidey_get_current_screen_id();
+
+// Camera projection / frustum live-config generation counter (bumped on aspect / draw distance change)
+uint32_t spidey_camera_get_config_gen();
+void spidey_camera_bump_config_gen();
+
+// Conditional stock N64 30 FPS lock while a cutscene or CPlayer scripted-control sequence is active
+void spidey_set_cutscene_30fps_lock(bool active);
+bool spidey_get_cutscene_30fps_lock();
 
 // Thread-safe UI action callbacks (invoked from RT64's render thread; main.cpp executes SDL ops on window thread)
 void spidey_menu_set_fullscreen_callback(void (*cb)(bool));
