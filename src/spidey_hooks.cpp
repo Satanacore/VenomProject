@@ -8,6 +8,7 @@
 #include "spidey_menu.h"
 #include "spidey_bug_logger.h"
 #include "spidey_paths.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -458,6 +459,19 @@ extern "C" void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx) {
     static int s_exp_frames = 0;
     uint32_t cur_id = (uint32_t)MEM_W(0x3270, S32(0x800E << 16));
     spidey_tod_update(cur_id);
+    // Lock simulation & presentation pacing to stock N64 30 FPS while a cutscene (0x800ECBB8)
+    // or CPlayer scripted-control sequence (0x2CC / 0x1114 on *(0x800F7204)) is active.
+    bool cutscene_or_scripted = false;
+    if (cur_id == 15u) {
+        uint32_t g_cutscene = (uint32_t)MEM_W(-0x3448, S32(0x800F << 16));
+        uint32_t player = (uint32_t)MEM_W(0x7204, S32(0x800F << 16));
+        bool player_scripted = false;
+        if (player >= 0x80000000u && player < 0x807F0000u) {
+            player_scripted = (MEM_W(0x2CC, S32(player)) != 0) || (MEM_W(0x1114, S32(player)) != 0);
+        }
+        cutscene_or_scripted = (g_cutscene != 0u) || player_scripted;
+    }
+    spidey_set_cutscene_30fps_lock(cutscene_or_scripted);
     if (cur_id == 39) {
         s_exp_frames++;
         if (s_exp_frames == 12 || s_exp_frames == 13 || s_exp_frames == 28 || s_exp_frames == 29) cur_btns |= 0x8000u;
@@ -523,6 +537,237 @@ extern "C" void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx) {
     s_prev_sx = fsx;
     s_prev_sy = fsy;
     ctx->r4 = saved_r4;
+}
+
+// ============================================================================
+// Dynamic 16:9 Frustum Culling, Configurable FOV (60-90 deg) & Draw Distance
+// ============================================================================
+extern "C" int g_in_derived_frustum = 0;
+extern "C" int g_in_native_frustum_planes = 0;
+
+namespace {
+
+struct SpideyCameraFrustumCache {
+    uint32_t cam_addr = 0;
+    float left = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+    float top = 0.0f;
+    float near_plane = 0.0f;
+    float far_plane = 0.0f;
+    uint32_t last_gen = 0;
+    bool last_in_gameplay = false;
+};
+
+static constexpr int kMaxCachedCams = 16;
+static SpideyCameraFrustumCache g_cam_cache[kMaxCachedCams]{};
+static int g_cam_cache_next = 0;
+
+static inline float bits_to_f32(uint32_t u) {
+    float f = 0.0f;
+    std::memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static inline uint32_t f32_to_bits(float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+static SpideyCameraFrustumCache* find_or_alloc_cam_cache(uint32_t cam_addr, bool create) {
+    for (int i = 0; i < kMaxCachedCams; ++i) {
+        if (g_cam_cache[i].cam_addr == cam_addr) return &g_cam_cache[i];
+    }
+    if (!create) return nullptr;
+    for (int i = 0; i < kMaxCachedCams; ++i) {
+        if (g_cam_cache[i].cam_addr == 0) {
+            g_cam_cache[i].cam_addr = cam_addr;
+            return &g_cam_cache[i];
+        }
+    }
+    SpideyCameraFrustumCache* slot = &g_cam_cache[g_cam_cache_next % kMaxCachedCams];
+    g_cam_cache_next = (g_cam_cache_next + 1) % kMaxCachedCams;
+    *slot = {};
+    slot->cam_addr = cam_addr;
+    return slot;
+}
+
+static float compute_fov_scale(float fov_degrees) {
+    const float clamped = std::clamp(fov_degrees, 60.0f, 90.0f);
+    // Vanilla Spider-Man N64 vertical FOV is ~60 degrees (half-angle 30 deg).
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float base_tan = std::tan(30.0f * kDegToRad);
+    const float cur_tan  = std::tan(clamped * 0.5f * kDegToRad);
+    return cur_tan / base_tan;
+}
+
+} // namespace
+
+// Hook on FUN_800cb3fc (SetFrustum(cam, left, right, bottom, top, near, far))
+// Applies configurable FOV & Draw Distance scaling to primary 3D gameplay cameras
+// while caching each camera's vanilla frustum so live F2 changes can rebuild cleanly.
+extern "C" void spidey_hook_set_frustum(uint8_t* rdram, recomp_context* ctx) {
+    if (g_in_derived_frustum > 0) return;
+
+    const uint32_t cam = static_cast<uint32_t>(ctx->r4);
+    if (cam < 0x80000000u || cam >= 0x807F0000u) return;
+
+    const float left   = bits_to_f32(static_cast<uint32_t>(ctx->r5));
+    const float right  = bits_to_f32(static_cast<uint32_t>(ctx->r6));
+    const float bottom = bits_to_f32(static_cast<uint32_t>(ctx->r7));
+    const float top    = bits_to_f32(static_cast<uint32_t>(MEM_W(ctx->r29, 0x10)));
+    const float near_p = bits_to_f32(static_cast<uint32_t>(MEM_W(ctx->r29, 0x14)));
+    const float far_p  = bits_to_f32(static_cast<uint32_t>(MEM_W(ctx->r29, 0x18)));
+
+    if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(bottom) ||
+        !std::isfinite(top) || !std::isfinite(near_p) || !std::isfinite(far_p)) {
+        return;
+    }
+    if (right <= left || top <= bottom || near_p <= 0.0f || far_p <= near_p) {
+        return;
+    }
+
+    const bool in_gameplay = (spidey_get_current_screen_id() == 15u);
+    const uint32_t cur_gen = spidey_camera_get_config_gen();
+
+    SpideyCameraFrustumCache* entry = find_or_alloc_cam_cache(cam, true);
+    if (entry) {
+        entry->left = left;
+        entry->right = right;
+        entry->bottom = bottom;
+        entry->top = top;
+        entry->near_plane = near_p;
+        entry->far_plane = far_p;
+        entry->last_gen = cur_gen;
+        entry->last_in_gameplay = in_gameplay;
+    }
+
+    if (!in_gameplay) {
+        return;
+    }
+
+    const SpideySettings& s = spidey_settings_get();
+    const float fov_scale = compute_fov_scale(s.fov_degrees);
+    const float draw_mult = std::clamp(s.draw_distance_mult, 1.0f, 2.5f);
+
+    if (std::abs(fov_scale - 1.0f) > 1e-4f) {
+        ctx->r5 = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(left * fov_scale)));
+        ctx->r6 = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(right * fov_scale)));
+        ctx->r7 = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(bottom * fov_scale)));
+        MEM_W(0x10, ctx->r29) = static_cast<int32_t>(f32_to_bits(top * fov_scale));
+    }
+    if (draw_mult > 1.001f) {
+        MEM_W(0x18, ctx->r29) = static_cast<int32_t>(f32_to_bits(far_p * draw_mult));
+    }
+}
+
+// Hook on FUN_800cbdb8 (per-frame camera submit)
+// Detects live F2 changes to Aspect Ratio, FOV, or Draw Distance and immediately
+// rebuilds the camera's projection matrix, sub-frustum cache, and CPU frustum planes.
+extern "C" void spidey_hook_cam_submit(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t cam = static_cast<uint32_t>(ctx->r4);
+    if (cam < 0x80000000u || cam >= 0x807F0000u) return;
+
+    const uint32_t cur_gen = spidey_camera_get_config_gen();
+    const bool in_gameplay = (spidey_get_current_screen_id() == 15u);
+
+    SpideyCameraFrustumCache* entry = find_or_alloc_cam_cache(cam, false);
+    if (entry && (entry->last_gen != cur_gen || entry->last_in_gameplay != in_gameplay)) {
+        // Re-run FUN_800cb3fc with the camera's cached vanilla frustum on a fresh stack frame
+        // so spidey_hook_set_frustum applies the new FOV & Draw Distance cleanly.
+        recomp_context sub = *ctx;
+        sub.r29 = ADD32(ctx->r29, -0x28);
+        sub.r4  = static_cast<int64_t>(static_cast<int32_t>(cam));
+        sub.r5  = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(entry->left)));
+        sub.r6  = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(entry->right)));
+        sub.r7  = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(entry->bottom)));
+        MEM_W(0x10, sub.r29) = static_cast<int32_t>(f32_to_bits(entry->top));
+        MEM_W(0x14, sub.r29) = static_cast<int32_t>(f32_to_bits(entry->near_plane));
+        MEM_W(0x18, sub.r29) = static_cast<int32_t>(f32_to_bits(entry->far_plane));
+        FUN_800cb3fc(rdram, &sub);
+
+        // Force FUN_800cbdb8 to rebuild CPU frustum planes (bit 0) and invalidate
+        // the 9 sub-frustum matrix cache slots + re-snapshot slot 4 (bit 3).
+        uint32_t flags = static_cast<uint32_t>(MEM_W(static_cast<int32_t>(cam), 0x178));
+        MEM_W(0x178, static_cast<int32_t>(cam)) = static_cast<int32_t>(flags | 0x9u);
+    } else {
+        // Even if a camera was initialized before caching, ensure an aspect/FOV toggle
+        // forces its frustum planes to rebuild immediately on the next submit.
+        static uint32_t s_seen_gen = 0;
+        if (s_seen_gen != cur_gen) {
+            s_seen_gen = cur_gen;
+            uint32_t flags = static_cast<uint32_t>(MEM_W(static_cast<int32_t>(cam), 0x178));
+            MEM_W(0x178, static_cast<int32_t>(cam)) = static_cast<int32_t>(flags | 0x9u);
+        }
+    }
+}
+
+// Hook on FUN_800cbef8 (BuildFrustumPlanes(cam))
+// Temporarily widens cam->left/right/bottom/top before computing the 5 world-space
+// frustum planes (0x1D0..0x20B) and 2D XZ frustum polygon (0x260..0x2A8), then restores
+// exact 4:3 base frustum values so GPU projection (expanded by RT64) stays unstretched.
+extern "C" void spidey_hook_build_frustum_planes(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t cam = static_cast<uint32_t>(ctx->r4);
+    const int32_t cam_s32 = static_cast<int32_t>(cam);
+    if (cam < 0x80000000u || cam >= 0x807F0000u) {
+        g_in_native_frustum_planes = 1;
+        FUN_800cbef8(rdram, ctx);
+        g_in_native_frustum_planes = 0;
+        return;
+    }
+
+    const uint32_t orig_l = static_cast<uint32_t>(MEM_W(cam_s32, 0x160));
+    const uint32_t orig_r = static_cast<uint32_t>(MEM_W(cam_s32, 0x164));
+    const uint32_t orig_b = static_cast<uint32_t>(MEM_W(cam_s32, 0x168));
+    const uint32_t orig_t = static_cast<uint32_t>(MEM_W(cam_s32, 0x16C));
+
+    const float fl = bits_to_f32(orig_l);
+    const float fr = bits_to_f32(orig_r);
+    const float fb = bits_to_f32(orig_b);
+    const float ft = bits_to_f32(orig_t);
+
+    const bool wide_on = (spidey_settings_get().aspect_mode == 1);
+    // 16:9 is 1.3333x wider than 4:3; use 1.55x horizontal culling cone (16% guard band
+    // against near-edge rooftop/building corner pop-in) and 1.12x vertical safety margin.
+    const float horiz_mult = wide_on ? 1.55f : 1.08f;
+    const float vert_mult  = wide_on ? 1.12f : 1.06f;
+
+    if (std::isfinite(fl) && std::isfinite(fr) && std::isfinite(fb) && std::isfinite(ft)) {
+        MEM_W(0x160, cam_s32) = static_cast<int32_t>(f32_to_bits(fl * horiz_mult));
+        MEM_W(0x164, cam_s32) = static_cast<int32_t>(f32_to_bits(fr * horiz_mult));
+        MEM_W(0x168, cam_s32) = static_cast<int32_t>(f32_to_bits(fb * vert_mult));
+        MEM_W(0x16C, cam_s32) = static_cast<int32_t>(f32_to_bits(ft * vert_mult));
+    }
+
+    g_in_native_frustum_planes = 1;
+    FUN_800cbef8(rdram, ctx);
+    g_in_native_frustum_planes = 0;
+
+    // IMPORTANT: restore using saved cam_s32 (FUN_800cbef8 clobbers ctx->r4/$a0!)
+    MEM_W(0x160, cam_s32) = static_cast<int32_t>(orig_l);
+    MEM_W(0x164, cam_s32) = static_cast<int32_t>(orig_r);
+    MEM_W(0x168, cam_s32) = static_cast<int32_t>(orig_b);
+    MEM_W(0x16C, cam_s32) = static_cast<int32_t>(orig_t);
+}
+
+// Hook on FUN_800cdd0c (3D bounding-sphere frustum culler)
+// Adds a near-camera & edge safety pad to the tested sphere radius ($a2) so walls,
+// buildings, and props close to the camera or near 16:9 edges are never culled early.
+extern "C" void spidey_hook_cull_sphere(uint8_t* rdram, recomp_context* ctx) {
+    const uint32_t cam = static_cast<uint32_t>(ctx->r4);
+    if (cam < 0x80000000u || cam >= 0x807F0000u) return;
+
+    const float radius = bits_to_f32(static_cast<uint32_t>(ctx->r6));
+    if (!std::isfinite(radius) || radius < 0.0f || radius > 1.0e6f) return;
+
+    const float near_p = bits_to_f32(static_cast<uint32_t>(MEM_W(ctx->r4, 0x170)));
+    const float safe_near = (std::isfinite(near_p) && near_p > 0.0f && near_p < 500.0f) ? near_p : 10.0f;
+
+    const bool wide_on = (spidey_settings_get().aspect_mode == 1);
+    const float pad = wide_on ? std::max(safe_near * 4.0f, 48.0f) : std::max(safe_near * 2.0f, 24.0f);
+    const float padded_r = radius * (wide_on ? 1.12f : 1.05f) + pad;
+    ctx->r6 = static_cast<int64_t>(static_cast<int32_t>(f32_to_bits(padded_r)));
 }
 #include <thread>
 #include <chrono>

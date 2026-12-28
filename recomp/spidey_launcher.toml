@@ -169,3 +169,43 @@ text = "osMotorInit_recomp(rdram, ctx); return;"
 func = "FUN_8000be90"
 before_vram = 0x8000BE90
 text = "osContStartReadData_recomp(rdram, ctx); return;"
+
+[[patches.hook]]
+func = "FUN_800cb3fc"
+before_vram = 0x800CB3FC
+text = "extern void spidey_hook_set_frustum(uint8_t*, recomp_context*); spidey_hook_set_frustum(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_800cbdb8"
+before_vram = 0x800CBDB8
+text = "extern void spidey_hook_cam_submit(uint8_t*, recomp_context*); spidey_hook_cam_submit(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_800cbef8"
+before_vram = 0x800CBEF8
+text = "extern int g_in_native_frustum_planes; extern void spidey_hook_build_frustum_planes(uint8_t*, recomp_context*); if (!g_in_native_frustum_planes) { spidey_hook_build_frustum_planes(rdram, ctx); return; }"
+
+[[patches.hook]]
+func = "FUN_800cdd0c"
+before_vram = 0x800CDD0C
+text = "extern void spidey_hook_cull_sphere(uint8_t*, recomp_context*); spidey_hook_cull_sphere(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_800ce11c"
+before_vram = 0x800CE1D4
+text = "extern int g_in_derived_frustum; g_in_derived_frustum++;"
+
+[[patches.hook]]
+func = "FUN_800ce11c"
+before_vram = 0x800CE1DC
+text = "extern int g_in_derived_frustum; if (g_in_derived_frustum > 0) g_in_derived_frustum--;"
+
+[[patches.hook]]
+func = "FUN_800570f4"
+before_vram = 0x800571C0
+text = "extern int g_in_derived_frustum; g_in_derived_frustum++;"
+
+[[patches.hook]]
+func = "FUN_800570f4"
+before_vram = 0x800571C8
+text = "extern int g_in_derived_frustum; if (g_in_derived_frustum > 0) g_in_derived_frustum--;"

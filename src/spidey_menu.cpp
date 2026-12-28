@@ -41,6 +41,9 @@ static std::mutex  g_tod_mtx;
 static std::string g_tod_level_name;
 static std::atomic<uint32_t> g_tod_screen_id{0};
 static std::atomic<bool>     g_tod_is_outdoor{false};
+static std::atomic<bool>     g_cutscene_30fps_lock{false};
+static std::atomic<uint32_t> g_camera_cfg_gen{1};
+static std::atomic<RT64::Application*> g_last_rt64_app{nullptr};
 
 static bool spidey_is_outdoor_level_name(const std::string& raw) {
     if (raw.empty()) return true; // Default to outdoor when entering 3D gameplay (Level 1 Bank Approach)
@@ -231,7 +234,9 @@ static void sync_rt64_structs(
     userConfig.internalColorFormat = RT64::UserConfiguration::InternalColorFormat::Standard;
 
     // RT64 Native 3D High-Framerate Frame Generation (30Hz Logic -> 60/120/180/240+ FPS Interpolation)
-    switch (s.frame_gen_mode) {
+    // Temporarily clamp to stock N64 30 FPS during cutscenes / scripted CPlayer movement.
+    const int effective_fg = g_cutscene_30fps_lock.load(std::memory_order_relaxed) ? 0 : s.frame_gen_mode;
+    switch (effective_fg) {
         case 0: // Off (Native 30 FPS)
             userConfig.refreshRate = RT64::UserConfiguration::RefreshRate::Original;
             userConfig.refreshRateTarget = 30;
@@ -294,6 +299,8 @@ SpideySettings& spidey_settings_get() {
 
 void spidey_settings_reset_graphics(SpideySettings& s) {
     s.aspect_mode = 1;
+    s.fov_degrees = 60.0f;
+    s.draw_distance_mult = 1.0f;
     s.res_scale = 0;
     s.msaa_mode = 1;
     s.triple_buffering = true;
@@ -334,6 +341,8 @@ bool spidey_settings_load() {
 
         g_settings.fullscreen          = j.value("fullscreen", g_settings.fullscreen);
         g_settings.aspect_mode         = std::clamp(j.value("aspect_mode", g_settings.aspect_mode), 0, 1);
+        g_settings.fov_degrees         = std::clamp(j.value("fov_degrees", g_settings.fov_degrees), 60.0f, 90.0f);
+        g_settings.draw_distance_mult  = std::clamp(j.value("draw_distance_mult", g_settings.draw_distance_mult), 1.0f, 2.5f);
         g_settings.res_scale           = std::clamp(j.value("res_scale", g_settings.res_scale), 0, 16);
         g_settings.msaa_mode           = std::clamp(j.value("msaa_mode", g_settings.msaa_mode), 0, 3);
         g_settings.triple_buffering    = j.value("triple_buffering", g_settings.triple_buffering);
@@ -390,6 +399,7 @@ bool spidey_settings_load() {
 
     push_post_process(g_settings);
     spidey_input_set_config(g_settings.controller);
+    spidey_camera_bump_config_gen();
     printf("[SpideySettings] Loaded settings from %s\n", kSettingsPath.c_str());
     fflush(stdout);
     return true;
@@ -401,6 +411,8 @@ bool spidey_settings_save() {
     nlohmann::json j;
     j["fullscreen"]           = g_settings.fullscreen;
     j["aspect_mode"]          = g_settings.aspect_mode;
+    j["fov_degrees"]          = g_settings.fov_degrees;
+    j["draw_distance_mult"]   = g_settings.draw_distance_mult;
     j["res_scale"]            = g_settings.res_scale;
     j["msaa_mode"]            = g_settings.msaa_mode;
     j["triple_buffering"]     = g_settings.triple_buffering;
@@ -454,8 +466,9 @@ bool spidey_settings_save() {
     }
     out << j.dump(2) << std::endl;
     spidey_buglog_write(SPIDEY_LOG_INFO, "MENU",
-        "Saved settings: Fullscreen=%d ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d",
-        (int)g_settings.fullscreen, g_settings.res_scale, g_settings.screen_upscaler, g_settings.msaa_mode,
+        "Saved settings: Fullscreen=%d Aspect=%d FOV=%.1f DrawDist=%.2fx ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d",
+        (int)g_settings.fullscreen, g_settings.aspect_mode, g_settings.fov_degrees, g_settings.draw_distance_mult,
+        g_settings.res_scale, g_settings.screen_upscaler, g_settings.msaa_mode,
         g_settings.frame_gen_mode, (int)g_settings.ray_tracing, g_settings.rt_strength,
         (int)g_settings.dynamic_lighting, g_settings.dyn_light_strength, g_settings.lighting_mood, (int)g_settings.ai_4x_textures);
     return true;
@@ -497,10 +510,23 @@ void spidey_tod_update(uint32_t cur_screen_id) {
     }
 }
 
+uint32_t spidey_get_current_screen_id() {
+    return g_tod_screen_id.load(std::memory_order_relaxed);
+}
+
+uint32_t spidey_camera_get_config_gen() {
+    return g_camera_cfg_gen.load(std::memory_order_acquire);
+}
+
+void spidey_camera_bump_config_gen() {
+    g_camera_cfg_gen.fetch_add(1u, std::memory_order_acq_rel);
+}
+
 void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_update) {
     push_post_process(g_settings);
     spidey_input_set_config(g_settings.controller);
     if (!app) return;
+    g_last_rt64_app.store(app, std::memory_order_release);
 
     sync_rt64_structs(g_settings, app->userConfig, app->enhancementConfig);
     if (app->textureCache) {
@@ -510,6 +536,26 @@ void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_updat
         app->updateUserConfig(true);
         app->updateEnhancementConfig();
     }
+}
+
+void spidey_set_cutscene_30fps_lock(bool active) {
+    bool prev = g_cutscene_30fps_lock.exchange(active, std::memory_order_acq_rel);
+    if (prev == active) return;
+
+    RT64::Application* app = g_last_rt64_app.load(std::memory_order_acquire);
+    if (app && g_settings.frame_gen_mode != 0) {
+        sync_rt64_structs(g_settings, app->userConfig, app->enhancementConfig);
+        // Live refresh-rate update without discarding framebuffers or rebuilding swapchain
+        app->updateUserConfig(false);
+        app->updateEnhancementConfig();
+    }
+    spidey_buglog_write(SPIDEY_LOG_INFO, "TIMING",
+        "Cutscene/scripted 30 FPS lock %s (user frame_gen_mode=%d)",
+        active ? "ENGAGED" : "RELEASED", g_settings.frame_gen_mode);
+}
+
+bool spidey_get_cutscene_30fps_lock() {
+    return g_cutscene_30fps_lock.load(std::memory_order_relaxed);
 }
 
 void spidey_menu_set_fullscreen_callback(void (*cb)(bool)) {
@@ -583,12 +629,16 @@ void spidey_menu_draw(
                 sync_rt64_structs(g_settings, userConfig, enhancementConfig);
                 push_post_process(g_settings);
                 if (app && app->textureCache) app->textureCache->textureMap.replacementMapEnabled = g_settings.ai_4x_textures;
+                if (app && app->sharedQueueResources) app->sharedQueueResources->screenTransitionClearFrames.store(6);
+                spidey_camera_bump_config_gen();
                 genConfigChanged = true; resConfigChanged = true; enhanceConfigChanged = true; dirty = true;
                 set_banner("All HD Remaster enhancements enabled!");
             }
             ImGui::SameLine();
             if (ImGui::Button("Disable All (Pure Original N64 Look)", ImVec2(275.0f, 30.0f))) {
                 g_settings.aspect_mode = 0;
+                g_settings.fov_degrees = 60.0f;
+                g_settings.draw_distance_mult = 1.0f;
                 g_settings.res_scale = 2;
                 g_settings.msaa_mode = 0;
                 g_settings.frame_gen_mode = 0;
@@ -605,6 +655,8 @@ void spidey_menu_draw(
                 sync_rt64_structs(g_settings, userConfig, enhancementConfig);
                 push_post_process(g_settings);
                 if (app && app->textureCache) app->textureCache->textureMap.replacementMapEnabled = false;
+                if (app && app->sharedQueueResources) app->sharedQueueResources->screenTransitionClearFrames.store(6);
+                spidey_camera_bump_config_gen();
                 genConfigChanged = true; resConfigChanged = true; enhanceConfigChanged = true; dirty = true;
                 set_banner("Switched to Pure Original N64 visuals (all HD enhancements OFF).");
             }
@@ -654,8 +706,9 @@ void spidey_menu_draw(
                     if (app && app->sharedQueueResources) {
                         app->sharedQueueResources->screenTransitionClearFrames.store(6);
                     }
-                    resConfigChanged = true; dirty = true;
-                    set_banner(wide_on ? "16:9 Widescreen Mode ON (True 3D Expand)" : "4:3 Original N64 Mode ON");
+                    spidey_camera_bump_config_gen();
+                    genConfigChanged = true; resConfigChanged = true; enhanceConfigChanged = true; dirty = true;
+                    set_banner(wide_on ? "16:9 Widescreen Mode ON (Live Expand)" : "4:3 Original N64 Mode ON (Live)");
                 }
 
                 bool msaa_on = (g_settings.msaa_mode > 0);
@@ -824,15 +877,65 @@ void spidey_menu_draw(
                     if (app && app->sharedQueueResources) {
                         app->sharedQueueResources->screenTransitionClearFrames.store(6);
                     }
+                    spidey_camera_bump_config_gen();
+                    genConfigChanged = true;
                     resConfigChanged = true;
+                    enhanceConfigChanged = true;
                     dirty = true;
-                    set_banner(wide_on ? "16:9 Widescreen Mode ON (True 3D Expand)" : "4:3 Original N64 Mode ON");
+                    set_banner(wide_on ? "16:9 Widescreen Mode ON (Live Expand)" : "4:3 Original N64 Mode ON (Live)");
                 }
                 ImGui::SameLine();
                 ImGui::TextColored(
                     wide_on ? ImVec4(0.42f, 0.94f, 0.58f, 1.0f) : ImVec4(0.75f, 0.78f, 0.86f, 1.0f),
-                    "(%s)", wide_on ? "16:9 Widescreen" : "4:3 Original N64");
+                    "(%s - Live)", wide_on ? "16:9 Widescreen" : "4:3 Original N64");
             }
+
+            // Camera Field of View (FOV) & Draw Distance / Atmospheric Fog Scaling
+            if (ImGui::SliderFloat("Field of View (FOV)", &g_settings.fov_degrees, 60.0f, 90.0f, "%.0f deg")) {
+                g_settings.fov_degrees = std::clamp(g_settings.fov_degrees, 60.0f, 90.0f);
+                spidey_camera_bump_config_gen();
+                dirty = true;
+            }
+            ImGui::TextDisabled("FOV Presets:");
+            const float fov_presets[] = { 60.0f, 70.0f, 80.0f, 90.0f };
+            const char* fov_labels[]  = { "60 (Vanilla)", "70", "80", "90 (Wide)" };
+            for (int fi = 0; fi < 4; ++fi) {
+                ImGui::SameLine();
+                bool active = (std::abs(g_settings.fov_degrees - fov_presets[fi]) < 0.5f);
+                if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.84f, 0.14f, 0.18f, 1.0f));
+                if (ImGui::SmallButton(fov_labels[fi])) {
+                    g_settings.fov_degrees = fov_presets[fi];
+                    spidey_camera_bump_config_gen();
+                    dirty = true;
+                }
+                if (active) ImGui::PopStyleColor();
+            }
+
+            {
+                const float dd_vals[] = { 1.0f, 1.5f, 2.0f, 2.5f };
+                const char* dd_items[] = {
+                    "1.0x  (Vanilla N64 Fog & Clip Distance)",
+                    "1.5x  (Extended Rooftop Horizon + Smooth Fog)",
+                    "2.0x  (Far NYC Skyline + Smooth Fog)",
+                    "2.5x  (Max Horizon + Smooth Fog)"
+                };
+                int dd_idx = 0;
+                float best_diff = 99.0f;
+                for (int di = 0; di < 4; ++di) {
+                    float d = std::abs(g_settings.draw_distance_mult - dd_vals[di]);
+                    if (d < best_diff) { best_diff = d; dd_idx = di; }
+                }
+                if (ImGui::Combo("Draw Distance & Fog Range", &dd_idx, dd_items, 4)) {
+                    g_settings.draw_distance_mult = dd_vals[dd_idx];
+                    spidey_camera_bump_config_gen();
+                    dirty = true;
+                    char bmsg[96];
+                    snprintf(bmsg, sizeof(bmsg), "Draw Distance & Fog scaled to %.1fx", g_settings.draw_distance_mult);
+                    set_banner(bmsg);
+                }
+            }
+            ImGui::TextDisabled("Pushes far clip & atmospheric fog outward proportionally so rooftops fade smoothly.");
+            ImGui::Spacing();
 
             // 1x..16x Internal Resolution Upscaler (with Auto + quick buttons up to 16x 8K + AMD FSR 1.0)
             char scale_lbl[96];
@@ -1158,6 +1261,8 @@ void spidey_menu_draw(
                 sync_rt64_structs(g_settings, userConfig, enhancementConfig);
                 push_post_process(g_settings);
                 if (app && app->textureCache) app->textureCache->textureMap.replacementMapEnabled = g_settings.ai_4x_textures;
+                if (app && app->sharedQueueResources) app->sharedQueueResources->screenTransitionClearFrames.store(6);
+                spidey_camera_bump_config_gen();
                 genConfigChanged = true;
                 resConfigChanged = true;
                 enhanceConfigChanged = true;

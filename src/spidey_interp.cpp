@@ -1,6 +1,7 @@
 #include "spidey_interp.h"
 #include "spidey_menu.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,7 @@ static RT64::GBIFunction s_orig_enddl      = nullptr;
 static RT64::GBIFunction s_orig_setscissor = nullptr;
 static RT64::GBIFunction s_orig_fillrect   = nullptr;
 static RT64::GBIFunction s_orig_movemem    = nullptr;
+static RT64::GBIFunction s_orig_moveword   = nullptr;
 
 // Per-display-list-execution shadow state (runs on the single graphics/DL thread under send_dl mutex)
 static uint32_t s_dl_addr_stack[kMaxDlDepth]{};
@@ -237,6 +239,31 @@ static void spidey_gbi_movemem(RT64::State* state, RT64::DisplayList** dl) {
     }
 }
 
+static void spidey_gbi_moveword(RT64::State* state, RT64::DisplayList** dl) {
+    if (state && state->rsp && dl && *dl) {
+        const uint8_t type = static_cast<uint8_t>((*dl)->p0(16, 8));
+        if (type == G_MW_FOG && spidey_get_current_screen_id() == 15u) {
+            const float draw_mult = std::clamp(spidey_settings_get().draw_distance_mult, 1.0f, 2.5f);
+            const int16_t raw_mul = static_cast<int16_t>((*dl)->p1(16, 16));
+            const int16_t raw_off = static_cast<int16_t>((*dl)->p1(0, 16));
+            if (draw_mult > 1.001f && raw_mul > 0) {
+                // Push fog start & end distances outward proportionally with draw_distance_mult
+                // using RT64's native float RSPFog (avoiding N64 int16_t overflow past 32767)
+                // while keeping fog alpha = (raw_mul + raw_off) ~= 256 at the extended far plane
+                // so distant rooftops fade smoothly into atmospheric fog without exposing the void.
+                const float far_alpha  = static_cast<float>(raw_mul) + static_cast<float>(raw_off);
+                const float scaled_mul = static_cast<float>(raw_mul) * draw_mult;
+                const float scaled_off = far_alpha - scaled_mul;
+                state->rsp->fog.mul    = scaled_mul;
+                state->rsp->fog.offset = scaled_off;
+                state->rsp->fogChanged = true;
+                return;
+            }
+        }
+    }
+    if (s_orig_moveword) s_orig_moveword(state, dl);
+}
+
 } // namespace
 
 void spidey_interp_hook_gbi(RT64::GBI* gbi) {
@@ -248,13 +275,15 @@ void spidey_interp_hook_gbi(RT64::GBI* gbi) {
     s_orig_setscissor = gbi->map[0xEDu]; // G_SETSCISSOR
     s_orig_fillrect   = gbi->map[0xF6u]; // G_FILLRECT
     s_orig_movemem    = gbi->map[F3DEX2_G_MOVEMEM];
+    s_orig_moveword   = gbi->map[F3DEX2_G_MOVEWORD];
 
-    gbi->map[F3DEX2_G_MTX]     = &spidey_gbi_mtx;
-    gbi->map[F3DEX2_G_DL]      = &spidey_gbi_dl;
-    gbi->map[F3DEX2_G_ENDDL]   = &spidey_gbi_enddl;
-    gbi->map[0xEDu]            = &spidey_gbi_setscissor;
-    gbi->map[0xF6u]            = &spidey_gbi_fillrect;
-    gbi->map[F3DEX2_G_MOVEMEM] = &spidey_gbi_movemem;
+    gbi->map[F3DEX2_G_MTX]      = &spidey_gbi_mtx;
+    gbi->map[F3DEX2_G_DL]       = &spidey_gbi_dl;
+    gbi->map[F3DEX2_G_ENDDL]    = &spidey_gbi_enddl;
+    gbi->map[0xEDu]             = &spidey_gbi_setscissor;
+    gbi->map[0xF6u]             = &spidey_gbi_fillrect;
+    gbi->map[F3DEX2_G_MOVEMEM]  = &spidey_gbi_movemem;
+    gbi->map[F3DEX2_G_MOVEWORD] = &spidey_gbi_moveword;
 }
 
 void spidey_interp_begin_frame(RT64::State* state) {

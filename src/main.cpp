@@ -222,6 +222,10 @@ public:
                 s_f3dex2.ucode = RT64::GBIUCode::F3DEX2;
                 RT64::GBI_RDP::setup(&s_f3dex2, true);
                 RT64::GBI_F3DEX2::setup(&s_f3dex2);
+                // Spider-Man (2000) N64 runs on "RSP Gfx ucode F3DEX.NoN fifo 2.08" (no near-plane clipping).
+                // Enabling NoN clamps negative clip-Z instead of discarding it, fixing both the 2D ortho
+                // Spidey Compass arrow (z=100 -> clipZ=-100) and close-up building/wall polygons!
+                s_f3dex2.flags.NoN = true;
                 spidey_interp_hook_gbi(&s_f3dex2);
             }
             app->interpreter->hleGBI = &s_f3dex2;
@@ -390,6 +394,19 @@ extern "C" void spidey_wait_vblank(uint8_t* rdram, recomp_context* ctx) {
     ctx->r5 = 0;
     ctx->r6 = 1; // OS_MESG_BLOCK
     osRecvMesg_recomp(rdram, ctx);
+    // During cutscenes/scripted movement, also enforce a minimum 33.333ms wall-clock step so
+    // stock N64 30 FPS simulation pacing can never run ahead even if a VBlank edge arrived early.
+    static auto s_last_tick_time = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    if (spidey_get_cutscene_30fps_lock()) {
+        constexpr auto kStock30FpsPeriod = std::chrono::microseconds(33333);
+        auto elapsed = now - s_last_tick_time;
+        if (elapsed < kStock30FpsPeriod) {
+            std::this_thread::sleep_for(kStock30FpsPeriod - elapsed);
+            now = std::chrono::steady_clock::now();
+        }
+    }
+    s_last_tick_time = now;
     ctx->r4 = sr4; ctx->r5 = sr5; ctx->r6 = sr6; ctx->r2 = sr2;
 }
 
