@@ -110,8 +110,11 @@ struct GameSettings {
     float master_volume        = 1.0f;
     bool  audio_muted          = false;
 
-    bool  black_venom          = false;
-    bool  subtitles_enabled    = true;
+    bool  black_venom             = false;
+    bool  subtitles_enabled       = true;
+    bool  noir_filter             = false;
+    bool  spiderverse_filter      = false;
+    bool  spiderverse_choppy_anim = false;
 
     SpideyControllerConfig controller;
 
@@ -388,8 +391,11 @@ static bool load_game_settings() {
         g_gs.time_of_day_mode     = std::clamp(j.value("time_of_day_mode", g_gs.time_of_day_mode), 0, 4);
         g_gs.master_volume        = std::clamp(j.value("master_volume", g_gs.master_volume), 0.0f, 1.0f);
         g_gs.audio_muted          = j.value("audio_muted", g_gs.audio_muted);
-        g_gs.black_venom          = j.value("black_venom", g_gs.black_venom);
-        g_gs.subtitles_enabled    = j.value("subtitles_enabled", g_gs.subtitles_enabled);
+        g_gs.black_venom             = j.value("black_venom", g_gs.black_venom);
+        g_gs.subtitles_enabled       = j.value("subtitles_enabled", g_gs.subtitles_enabled);
+        g_gs.noir_filter             = j.value("noir_filter", g_gs.noir_filter);
+        g_gs.spiderverse_filter      = j.value("spiderverse_filter", g_gs.spiderverse_filter);
+        g_gs.spiderverse_choppy_anim = j.value("spiderverse_choppy_anim", g_gs.spiderverse_choppy_anim);
 
         if (j.contains("controller") && j["controller"].is_object()) {
             const auto& jc = j["controller"];
@@ -451,8 +457,11 @@ static bool save_game_settings(const char* toast = nullptr) {
     j["time_of_day_mode"]     = g_gs.time_of_day_mode;
     j["master_volume"]        = g_gs.master_volume;
     j["audio_muted"]          = g_gs.audio_muted;
-    j["black_venom"]          = g_gs.black_venom;
-    j["subtitles_enabled"]    = g_gs.subtitles_enabled;
+    j["black_venom"]             = g_gs.black_venom;
+    j["subtitles_enabled"]       = g_gs.subtitles_enabled;
+    j["noir_filter"]             = g_gs.noir_filter;
+    j["spiderverse_filter"]      = g_gs.spiderverse_filter;
+    j["spiderverse_choppy_anim"] = g_gs.spiderverse_choppy_anim;
 
     nlohmann::json jc;
     jc["left_deadzone"]         = g_gs.controller.left_deadzone;
@@ -1772,7 +1781,7 @@ static void draw_page_mods() {
         "Toggle built-in gameplay & visual mods here or live in-game via the [F2] Mods tab (synced automatically).");
     ImGui::Spacing();
 
-    const float card_h = 228.0f;
+    const float card_h = 186.0f;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("CardModBlackVenom", ImVec2(avail_w, card_h), false, ImGuiWindowFlags_NoScrollbar);
@@ -1785,15 +1794,15 @@ static void draw_page_mods() {
 
         // Left visual portrait & palette swatch preview
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        ImVec2 box0(c0.x + 18.0f, c0.y + 20.0f);
-        ImVec2 box1(box0.x + 124.0f, box0.y + 186.0f);
+        ImVec2 box0(c0.x + 16.0f, c0.y + 14.0f);
+        ImVec2 box1(box0.x + 124.0f, c0.y + card_h - 14.0f);
         dl->AddRectFilled(box0, box1, IM_COL32(8, 10, 18, 235), 8.0f);
         dl->AddRect(box0, box1, g_gs.black_venom ? IM_COL32(110, 235, 165, 180) : IM_COL32(80, 145, 255, 180), 8.0f, 0, 1.5f);
 
         if (g_assets.venomhbar.valid()) {
             dl->AddImage(g_assets.venomhbar.id(),
-                ImVec2(box0.x + 18.0f, box0.y + 12.0f),
-                ImVec2(box1.x - 18.0f, box0.y + 102.0f));
+                ImVec2(box0.x + 22.0f, box0.y + 8.0f),
+                ImVec2(box1.x - 22.0f, box0.y + 84.0f));
         }
 
         // Swatch strip showing active suit palette (Comic Black vs Classic N64 Blue)
@@ -1802,8 +1811,8 @@ static void draw_page_mods() {
         const ImU32* sw = g_gs.black_venom ? sw_black : sw_blue;
         float sw_w = 22.0f;
         for (int i = 0; i < 4; ++i) {
-            ImVec2 s0(box0.x + 13.0f + i * (sw_w + 4.0f), box0.y + 116.0f);
-            ImVec2 s1(s0.x + sw_w, s0.y + 22.0f);
+            ImVec2 s0(box0.x + 13.0f + i * (sw_w + 4.0f), box0.y + 94.0f);
+            ImVec2 s1(s0.x + sw_w, s0.y + 20.0f);
             dl->AddRectFilled(s0, s1, sw[i], 3.0f);
             dl->AddRect(s0, s1, IM_COL32(210, 225, 255, 140), 3.0f, 0, 1.0f);
         }
@@ -1811,12 +1820,12 @@ static void draw_page_mods() {
         const char* mode_lbl = g_gs.black_venom ? "COMIC BLACK" : "N64 BLUE";
         ImVec2 msz = mf->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, mode_lbl);
         dl->AddText(mf, 11.0f,
-            ImVec2(box0.x + ((box1.x - box0.x) - msz.x) * 0.5f, box0.y + 152.0f),
+            ImVec2(box0.x + ((box1.x - box0.x) - msz.x) * 0.5f, box1.y - 22.0f),
             g_gs.black_venom ? IM_COL32(120, 245, 165, 255) : IM_COL32(120, 185, 255, 255),
             mode_lbl);
     }
 
-    ImGui::SetCursorPos(ImVec2(160.0f, 18.0f));
+    ImGui::SetCursorPos(ImVec2(156.0f, 14.0f));
     ImGui::BeginGroup();
     if (g_font_h2) ImGui::PushFont(g_font_h2);
     ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.38f, 1.0f), "RESTORE VENOM'S VIBRANT BLACK");
@@ -1853,10 +1862,9 @@ static void draw_page_mods() {
     ImGui::PopStyleColor(2);
 
     ImGui::Spacing();
-    ImGui::Spacing();
 
     // Card 2: In-Game Subtitles with Speaker Name Labels
-    const float sub_card_h = 200.0f;
+    const float sub_card_h = 170.0f;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("SubtitlesModCard", ImVec2(avail_w, sub_card_h), false, ImGuiWindowFlags_NoScrollbar);
@@ -1871,8 +1879,8 @@ static void draw_page_mods() {
             g_gs.subtitles_enabled ? IM_COL32(70, 225, 155, 240) : IM_COL32(120, 135, 170, 190));
 
         // Left: Live Mini Subtitle Overlay Preview Box
-        ImVec2 pv0(c0.x + 18.0f, c0.y + 20.0f);
-        ImVec2 pv1(c0.x + 144.0f, c0.y + 168.0f);
+        ImVec2 pv0(c0.x + 16.0f, c0.y + 14.0f);
+        ImVec2 pv1(c0.x + 140.0f, c0.y + sub_card_h - 14.0f);
         dl->AddRectFilledMultiColor(pv0, pv1,
             IM_COL32(18, 28, 52, 245), IM_COL32(18, 28, 52, 245),
             IM_COL32(8, 12, 24, 252),  IM_COL32(8, 12, 24, 252));
@@ -1882,7 +1890,7 @@ static void draw_page_mods() {
 
         if (g_gs.subtitles_enabled) {
             // Mini subtitle pill inside preview
-            ImVec2 sb0(pv0.x + 8.0f, pv0.y + 52.0f);
+            ImVec2 sb0(pv0.x + 8.0f, pv0.y + 34.0f);
             ImVec2 sb1(pv1.x - 8.0f, pv1.y - 34.0f);
             dl->AddRectFilled(sb0, sb1, IM_COL32(6, 10, 18, 235), 4.0f);
             dl->AddRect(sb0, sb1, IM_COL32(255, 82, 96, 185), 4.0f, 0, 1.0f);
@@ -1894,21 +1902,21 @@ static void draw_page_mods() {
             dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 9.5f, ImVec2(sb0.x + 10.0f, sb0.y + 34.0f),
                 IM_COL32(190, 215, 245, 220), "Live Captions");
         } else {
-            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 22.0f, pv0.y + 62.0f),
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 22.0f, pv0.y + 44.0f),
                 IM_COL32(145, 160, 190, 190), "CAPTIONS");
-            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 30.0f, pv0.y + 78.0f),
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 30.0f, pv0.y + 60.0f),
                 IM_COL32(145, 160, 190, 190), "HIDDEN");
         }
 
         const char* sub_lbl = g_gs.subtitles_enabled ? "SUBTITLES ON" : "SUBTITLES OFF";
         ImVec2 sls = ImGui::CalcTextSize(sub_lbl);
         dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 10.5f,
-            ImVec2(pv0.x + ((pv1.x - pv0.x) - sls.x * 0.85f) * 0.5f, pv1.y - 18.0f),
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - sls.x * 0.85f) * 0.5f, pv1.y - 20.0f),
             g_gs.subtitles_enabled ? IM_COL32(120, 245, 175, 240) : IM_COL32(165, 180, 210, 220),
             sub_lbl);
     }
 
-    ImGui::SetCursorPos(ImVec2(160.0f, 18.0f));
+    ImGui::SetCursorPos(ImVec2(156.0f, 14.0f));
     ImGui::BeginGroup();
     if (g_font_h2) ImGui::PushFont(g_font_h2);
     ImGui::TextColored(ImVec4(0.55f, 0.92f, 1.0f, 1.0f), "IN-GAME SUBTITLES & SPEAKER LABELS");
@@ -1939,6 +1947,251 @@ static void draw_page_mods() {
         "Covers gameplay quips, Black Cat tips, boss banter, and comic-book cutscenes with distinct speaker badges "
         "(Spider-Man, Stan Lee, Venom, Black Cat, Doc Ock, Scorpion, Rhino, Mysterio, Carnage, and more). "
         "Toggle ON/OFF live anytime from the [F2] -> Mods tab.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    // Card 3: Spider-Noir Cinematic Black & White Filter
+    const float noir_card_h = 176.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("NoirModCard", ImVec2(avail_w, noir_card_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImVec2 c1(c0.x + avail_w, c0.y + noir_card_h);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        draw_spidey_studio_panel(dl, g_assets, c0, c1,
+            g_gs.noir_filter ? IM_COL32(18, 20, 26, 236) : IM_COL32(12, 17, 32, 224),
+            g_gs.noir_filter ? IM_COL32(8, 9, 12, 246)   : IM_COL32(6, 10, 20, 238),
+            g_gs.noir_filter ? IM_COL32(228, 232, 242, 225) : IM_COL32(120, 145, 195, 170),
+            1.0f,
+            g_gs.noir_filter ? IM_COL32(240, 244, 250, 245) : IM_COL32(140, 160, 205, 190));
+
+        // Left: Live 1930s Silver-Halide Film Frame Preview Box
+        ImVec2 pv0(c0.x + 16.0f, c0.y + 14.0f);
+        ImVec2 pv1(c0.x + 140.0f, c0.y + noir_card_h - 14.0f);
+        dl->AddRectFilledMultiColor(pv0, pv1,
+            g_gs.noir_filter ? IM_COL32(42, 44, 50, 248) : IM_COL32(34, 18, 48, 245),
+            g_gs.noir_filter ? IM_COL32(16, 17, 20, 250) : IM_COL32(16, 30, 60, 248),
+            IM_COL32(6, 7, 10, 255), IM_COL32(10, 11, 15, 255));
+        dl->AddRect(pv0, pv1,
+            g_gs.noir_filter ? IM_COL32(235, 238, 245, 215) : IM_COL32(115, 140, 190, 155),
+            6.0f, 0, 1.4f);
+
+        // Mini 35mm cinema film frame with dramatic Noir spotlight beam & sprockets
+        ImVec2 fm0(pv0.x + 10.0f, pv0.y + 10.0f);
+        ImVec2 fm1(pv1.x - 10.0f, pv0.y + 78.0f);
+        dl->AddRectFilledMultiColor(fm0, fm1,
+            g_gs.noir_filter ? IM_COL32(215, 218, 224, 220) : IM_COL32(220, 58, 66, 220),
+            g_gs.noir_filter ? IM_COL32(24, 26, 30, 240)    : IM_COL32(26, 68, 165, 235),
+            g_gs.noir_filter ? IM_COL32(12, 13, 16, 250)    : IM_COL32(14, 24, 54, 248),
+            g_gs.noir_filter ? IM_COL32(130, 134, 142, 235) : IM_COL32(245, 192, 62, 225));
+        dl->AddRect(fm0, fm1, IM_COL32(235, 238, 245, 175), 3.0f, 0, 1.0f);
+        // Subtle 35mm sprocket holes along top & bottom of film frame
+        for (int s = 0; s < 5; ++s) {
+            float sx = fm0.x + 7.0f + s * 20.0f;
+            dl->AddRectFilled(ImVec2(sx, fm0.y + 3.0f), ImVec2(sx + 8.0f, fm0.y + 7.0f), IM_COL32(6, 7, 10, 215), 1.0f);
+            dl->AddRectFilled(ImVec2(sx, fm1.y - 7.0f), ImVec2(sx + 8.0f, fm1.y - 3.0f), IM_COL32(6, 7, 10, 215), 1.0f);
+        }
+        const char* ftxt = g_gs.noir_filter ? "35MM NOIR" : "TECHNICOLOR";
+        ImFont* mf = g_font_mono ? g_font_mono : g_font_body;
+        ImVec2 fsz = mf->CalcTextSizeA(10.0f, FLT_MAX, 0.0f, ftxt);
+        dl->AddText(mf, 10.0f,
+            ImVec2(fm0.x + ((fm1.x - fm0.x) - fsz.x) * 0.5f, fm0.y + ((fm1.y - fm0.y) - fsz.y) * 0.5f),
+            IM_COL32(252, 252, 255, 255), ftxt);
+
+        // 4-tone silver-halide film strip vs comic color strip
+        const ImU32 sw_noir[4]  = { IM_COL32(12, 13, 16, 255), IM_COL32(68, 72, 78, 255), IM_COL32(162, 166, 172, 255), IM_COL32(246, 245, 238, 255) };
+        const ImU32 sw_color[4] = { IM_COL32(205, 34, 44, 255), IM_COL32(34, 96, 210, 255), IM_COL32(245, 198, 58, 255), IM_COL32(68, 210, 128, 255) };
+        const ImU32* sw = g_gs.noir_filter ? sw_noir : sw_color;
+        const float sw_w = 22.0f;
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 s0(pv0.x + 13.0f + i * (sw_w + 4.0f), pv0.y + 88.0f);
+            ImVec2 s1(s0.x + sw_w, s0.y + 18.0f);
+            dl->AddRectFilled(s0, s1, sw[i], 3.0f);
+            dl->AddRect(s0, s1, IM_COL32(225, 230, 240, 150), 3.0f, 0, 1.0f);
+        }
+
+        const char* n_lbl = g_gs.noir_filter ? "NOIR B&W" : "FULL COLOR";
+        ImVec2 nsz = mf->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, n_lbl);
+        dl->AddText(mf, 11.0f,
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - nsz.x) * 0.5f, pv1.y - 22.0f),
+            g_gs.noir_filter ? IM_COL32(240, 244, 250, 255) : IM_COL32(130, 190, 255, 240),
+            n_lbl);
+    }
+
+    ImGui::SetCursorPos(ImVec2(156.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(0.92f, 0.94f, 0.98f, 1.0f), "SPIDER-NOIR CINEMATIC FILTER");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    if (g_gs.noir_filter) {
+        draw_badge("NOIR ACTIVE", ImVec4(0.24f, 0.26f, 0.32f, 1.0f), ImVec4(0.98f, 0.98f, 1.0f, 1.0f));
+    } else {
+        draw_badge("FULL COLOR", ImVec4(0.14f, 0.30f, 0.64f, 1.0f), ImVec4(0.88f, 0.95f, 1.0f, 1.0f));
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Spider-Noir Filter (Black & White)", &g_gs.noir_filter)) {
+        save_game_settings(g_gs.noir_filter
+            ? "Spider-Noir Cinematic Filter ENABLED (1930s B&W)"
+            : "Spider-Noir Filter DISABLED (Full Color)");
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Applies a cinematic Spider-Noir black & white silver-halide film filter to all in-game textures and cutscenes.");
+    }
+
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 22.0f);
+    ImGui::TextColored(ImVec4(0.88f, 0.91f, 0.97f, 0.96f),
+        "Cinematic 1930s Spider-Noir black & white film look across all in-game textures, 3D lighting, and cutscenes.");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.68f, 0.76f, 0.88f, 0.92f),
+        "Uses panchromatic monochrome grading, deep chiaroscuro ink shadows, crisp silver highlights, soft cinema "
+        "vignette, and subtle 35mm film grain. Toggle ON/OFF live anytime from the [F2] -> Mods tab.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    // Card 4: Into the Spider-Verse Comic-Book Visual Filter + Optional 12 FPS Stepped Character Animation
+    const float sv_card_h = 204.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("SpiderVerseModCard", ImVec2(avail_w, sv_card_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImVec2 c1(c0.x + avail_w, c0.y + sv_card_h);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        draw_spidey_studio_panel(dl, g_assets, c0, c1,
+            g_gs.spiderverse_filter ? IM_COL32(28, 12, 34, 236) : IM_COL32(12, 17, 32, 224),
+            g_gs.spiderverse_filter ? IM_COL32(10, 14, 30, 246) : IM_COL32(6, 10, 20, 238),
+            g_gs.spiderverse_filter ? IM_COL32(255, 68, 142, 230) : IM_COL32(120, 145, 195, 170),
+            1.05f,
+            g_gs.spiderverse_filter ? IM_COL32(0, 232, 255, 245) : IM_COL32(140, 160, 205, 190));
+
+        // Left: Live Comic-Book Panel Preview Box (Ben-Day dots + Red/Cyan glitch text + Ink border)
+        ImVec2 pv0(c0.x + 16.0f, c0.y + 14.0f);
+        ImVec2 pv1(c0.x + 140.0f, c0.y + sv_card_h - 14.0f);
+        dl->AddRectFilledMultiColor(pv0, pv1,
+            g_gs.spiderverse_filter ? IM_COL32(235, 34, 88, 240) : IM_COL32(24, 32, 56, 245),
+            g_gs.spiderverse_filter ? IM_COL32(42, 20, 96, 248)  : IM_COL32(16, 22, 42, 248),
+            IM_COL32(10, 12, 26, 255),
+            g_gs.spiderverse_filter ? IM_COL32(14, 152, 196, 245) : IM_COL32(12, 18, 34, 255));
+        // Bold comic ink frame + chromatic red/cyan offset outline when active
+        if (g_gs.spiderverse_filter) {
+            dl->AddRect(ImVec2(pv0.x - 1.5f, pv0.y), ImVec2(pv1.x - 1.5f, pv1.y), IM_COL32(255, 38, 86, 195), 6.0f, 0, 1.5f);
+            dl->AddRect(ImVec2(pv0.x + 1.5f, pv0.y), ImVec2(pv1.x + 1.5f, pv1.y), IM_COL32(0, 236, 255, 195), 6.0f, 0, 1.5f);
+        }
+        dl->AddRect(pv0, pv1, IM_COL32(8, 8, 14, 255), 6.0f, 0, 2.2f);
+
+        // Mini comic panel with Ben-Day halftone dot screen & diagonal cross-hatching
+        ImVec2 fm0(pv0.x + 10.0f, pv0.y + 10.0f);
+        ImVec2 fm1(pv1.x - 10.0f, pv0.y + 92.0f);
+        dl->AddRectFilledMultiColor(fm0, fm1,
+            g_gs.spiderverse_filter ? IM_COL32(255, 56, 98, 240)  : IM_COL32(64, 82, 128, 220),
+            g_gs.spiderverse_filter ? IM_COL32(255, 212, 48, 235) : IM_COL32(44, 60, 102, 220),
+            g_gs.spiderverse_filter ? IM_COL32(22, 168, 232, 242) : IM_COL32(20, 28, 52, 240),
+            g_gs.spiderverse_filter ? IM_COL32(68, 24, 118, 245)  : IM_COL32(26, 36, 62, 240));
+        // Ben-Day halftone dots overlay inside preview panel
+        for (int row = 0; row < 6; ++row) {
+            for (int col = 0; col < 8; ++col) {
+                float dx = fm0.x + 8.0f + col * 12.5f + ((row & 1) ? 6.0f : 0.0f);
+                float dy = fm0.y + 8.0f + row * 12.5f;
+                if (dx < fm1.x - 4.0f && dy < fm1.y - 4.0f) {
+                    float rad = g_gs.spiderverse_filter ? (1.8f + (row * 0.25f)) : 1.3f;
+                    dl->AddCircleFilled(ImVec2(dx, dy), rad,
+                        g_gs.spiderverse_filter ? IM_COL32(12, 8, 22, 175) : IM_COL32(10, 14, 28, 120));
+                }
+            }
+        }
+        dl->AddRect(fm0, fm1, IM_COL32(6, 6, 12, 255), 3.0f, 0, 2.0f);
+
+        // Comic red/cyan misregistered stamp label
+        ImFont* mf = g_font_mono ? g_font_mono : g_font_body;
+        const char* stxt = g_gs.spiderverse_filter ? "COMIC INK" : "3D NORMAL";
+        ImVec2 ssz = mf->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, stxt);
+        ImVec2 stp(fm0.x + ((fm1.x - fm0.x) - ssz.x) * 0.5f, fm0.y + ((fm1.y - fm0.y) - ssz.y) * 0.5f);
+        if (g_gs.spiderverse_filter) {
+            dl->AddText(mf, 10.5f, ImVec2(stp.x - 1.5f, stp.y), IM_COL32(255, 36, 86, 235), stxt);
+            dl->AddText(mf, 10.5f, ImVec2(stp.x + 1.5f, stp.y), IM_COL32(0, 238, 255, 235), stxt);
+        }
+        dl->AddText(mf, 10.5f, stp, IM_COL32(255, 252, 245, 255), stxt);
+
+        // 4-band Spider-Verse cel palette strip
+        const ImU32 sw_sv[4]  = { IM_COL32(12, 10, 24, 255), IM_COL32(236, 32, 86, 255), IM_COL32(0, 212, 245, 255), IM_COL32(255, 218, 52, 255) };
+        const ImU32 sw_def[4] = { IM_COL32(24, 34, 62, 255), IM_COL32(58, 86, 142, 255), IM_COL32(110, 145, 198, 255), IM_COL32(180, 200, 228, 255) };
+        const ImU32* sw = g_gs.spiderverse_filter ? sw_sv : sw_def;
+        const float sw_w = 22.0f;
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 s0(pv0.x + 13.0f + i * (sw_w + 4.0f), pv0.y + 104.0f);
+            ImVec2 s1(s0.x + sw_w, s0.y + 18.0f);
+            dl->AddRectFilled(s0, s1, sw[i], 3.0f);
+            dl->AddRect(s0, s1, IM_COL32(10, 10, 18, 240), 3.0f, 0, 1.4f);
+        }
+
+        const char* sv_lbl = g_gs.spiderverse_filter
+            ? (g_gs.spiderverse_choppy_anim ? "COMIC + 12FPS" : "SPIDER-VERSE")
+            : (g_gs.spiderverse_choppy_anim ? "12 FPS TWOS" : "STANDARD 3D");
+        ImVec2 svsz = mf->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, sv_lbl);
+        dl->AddText(mf, 10.5f,
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - svsz.x) * 0.5f, pv1.y - 22.0f),
+            g_gs.spiderverse_filter ? IM_COL32(0, 238, 255, 255) : IM_COL32(130, 190, 255, 240),
+            sv_lbl);
+    }
+
+    ImGui::SetCursorPos(ImVec2(156.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.44f, 0.68f, 1.0f), "INTO THE SPIDER-VERSE FILTER");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    if (g_gs.spiderverse_filter) {
+        draw_badge("SPIDER-VERSE ON", ImVec4(0.84f, 0.14f, 0.44f, 1.0f), ImVec4(1.0f, 0.98f, 0.98f, 1.0f));
+    } else {
+        draw_badge("STANDARD 3D", ImVec4(0.14f, 0.30f, 0.64f, 1.0f), ImVec4(0.88f, 0.95f, 1.0f, 1.0f));
+    }
+    if (g_gs.spiderverse_choppy_anim) {
+        ImGui::SameLine(0.0f, 8.0f);
+        draw_badge("12 FPS ON TWOS", ImVec4(0.06f, 0.54f, 0.68f, 1.0f), ImVec4(0.95f, 1.0f, 1.0f, 1.0f));
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Spider-Verse Filter", &g_gs.spiderverse_filter)) {
+        save_game_settings(g_gs.spiderverse_filter
+            ? "Into the Spider-Verse Filter ENABLED (Comic-Book Mode)"
+            : "Spider-Verse Filter DISABLED (Standard 3D)");
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Applies Ben-Day halftone shadow dots, mid-tone cross-hatching, cel posterization, edge chromatic aberration, and crisp black ink outlines to 3D scenes while keeping 2D HUD, menus, and subtitles crisp.");
+    }
+
+    ImGui::SameLine(0.0f, 22.0f);
+    if (ImGui::Checkbox("12 FPS Character Animation (On Twos)", &g_gs.spiderverse_choppy_anim)) {
+        save_game_settings(g_gs.spiderverse_choppy_anim
+            ? "12 FPS Stepped Character Animation ENABLED (On Twos)"
+            : "12 FPS Stepped Character Animation DISABLED (Smooth FPS)");
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Optionally steps 3D character skeletal animations to 12 FPS (\"on twos\") while keeping camera motion, static city buildings, and 2D HUD at full high FPS.");
+    }
+
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 22.0f);
+    ImGui::TextColored(ImVec4(0.90f, 0.93f, 0.99f, 0.96f),
+        "Comic-book Into the Spider-Verse 3D post-process with depth/Sobel ink outlines, cel shading, and Ben-Day halftones.");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.70f, 0.78f, 0.90f, 0.92f),
+        "Applies halftone shadow dots, mid-tone cross-hatching, cel-shaded color bands, vibrant saturation, and subtle edge "
+        "red/cyan print fringing exclusively to 3D geometry so 2D HUD, menus, fonts, and subtitles remain razor-sharp. "
+        "Pair with 12 FPS Character Animation (\"on twos\") for authentic Spider-Verse motion while keeping the camera smooth. "
+        "Toggle live anytime in-game from the [F2] -> Mods tab.");
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::EndChild();

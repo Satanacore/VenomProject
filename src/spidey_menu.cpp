@@ -161,6 +161,9 @@ static void push_post_process(const SpideySettings& s) {
     pp.dynamicLighting = s.dynamic_lighting ? std::clamp(s.dyn_light_strength, 0.0f, 1.0f) : 0.0f;
     pp.rayTracing = s.ray_tracing ? std::clamp(s.rt_strength, 0.0f, 1.0f) : 0.0f;
     pp.lightingMood = static_cast<uint32_t>(std::clamp(s.lighting_mood, 0, 4));
+    pp.noirFilter = s.noir_filter ? 1u : 0u;
+    pp.spiderVerseFilter = s.spiderverse_filter ? 1u : 0u;
+    pp.spiderVerseChoppyAnim = s.spiderverse_choppy_anim ? 1u : 0u;
 
     // When Time-of-Day Mode is ON and player is in an outdoor 3D level (CurID == 15),
     // automatically drive the outdoor lighting & sky palette from the PC machine clock (or selected ToD override)!
@@ -371,8 +374,11 @@ bool spidey_settings_load() {
         g_settings.time_of_day_mode    = std::clamp(j.value("time_of_day_mode", g_settings.time_of_day_mode), 0, 4);
         g_settings.master_volume       = std::clamp(j.value("master_volume", g_settings.master_volume), 0.0f, 1.0f);
         g_settings.audio_muted         = j.value("audio_muted", g_settings.audio_muted);
-        g_settings.black_venom         = j.value("black_venom", g_settings.black_venom);
-        g_settings.subtitles_enabled   = j.value("subtitles_enabled", g_settings.subtitles_enabled);
+        g_settings.black_venom             = j.value("black_venom", g_settings.black_venom);
+        g_settings.subtitles_enabled       = j.value("subtitles_enabled", g_settings.subtitles_enabled);
+        g_settings.noir_filter             = j.value("noir_filter", g_settings.noir_filter);
+        g_settings.spiderverse_filter      = j.value("spiderverse_filter", g_settings.spiderverse_filter);
+        g_settings.spiderverse_choppy_anim = j.value("spiderverse_choppy_anim", g_settings.spiderverse_choppy_anim);
 
         if (j.contains("controller") && j["controller"].is_object()) {
             const auto& jc = j["controller"];
@@ -443,8 +449,11 @@ bool spidey_settings_save() {
     j["time_of_day_mode"]     = g_settings.time_of_day_mode;
     j["master_volume"]        = g_settings.master_volume;
     j["audio_muted"]          = g_settings.audio_muted;
-    j["black_venom"]          = g_settings.black_venom;
-    j["subtitles_enabled"]    = g_settings.subtitles_enabled;
+    j["black_venom"]             = g_settings.black_venom;
+    j["subtitles_enabled"]       = g_settings.subtitles_enabled;
+    j["noir_filter"]             = g_settings.noir_filter;
+    j["spiderverse_filter"]      = g_settings.spiderverse_filter;
+    j["spiderverse_choppy_anim"] = g_settings.spiderverse_choppy_anim;
 
     nlohmann::json jc;
     jc["left_deadzone"]         = g_settings.controller.left_deadzone;
@@ -1463,6 +1472,73 @@ void spidey_menu_draw(
                 g_settings.subtitles_enabled ? ImVec4(0.45f, 0.95f, 0.62f, 1.0f) : ImVec4(0.75f, 0.78f, 0.85f, 1.0f),
                 "Current Status: %s",
                 g_settings.subtitles_enabled ? "Subtitles Active (ON)" : "Subtitles Hidden (OFF)");
+            ImGui::Unindent(24.0f);
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            if (ImGui::Checkbox("Spider-Noir Filter (Black & White)", &g_settings.noir_filter)) {
+                push_post_process(g_settings);
+                dirty = true;
+                set_banner(g_settings.noir_filter
+                    ? "Spider-Noir Filter ON — cinematic 1930s black & white film look active!"
+                    : "Spider-Noir Filter OFF — full color restored.");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Applies a cinematic Spider-Noir black & white silver-halide film filter to all in-game visuals and cutscenes.");
+            }
+
+            ImGui::Indent(24.0f);
+            ImGui::TextColored(ImVec4(0.95f, 0.84f, 0.42f, 1.0f), "Spider-Noir Cinematic Monochrome");
+            ImGui::TextWrapped(
+                "Transforms all in-game textures, 3D lighting, and cutscenes into a high-contrast 1930s film noir "
+                "aesthetic with panchromatic monochrome tones, deep chiaroscuro shadows, silver highlights, soft cinema "
+                "vignette, and subtle 35mm film grain.");
+            ImGui::Spacing();
+            ImGui::TextColored(
+                g_settings.noir_filter ? ImVec4(0.88f, 0.90f, 0.96f, 1.0f) : ImVec4(0.55f, 0.78f, 1.0f, 1.0f),
+                "Current Mode: %s",
+                g_settings.noir_filter ? "Spider-Noir B&W Active (ON)" : "Full Color (Default)");
+            ImGui::Unindent(24.0f);
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            if (ImGui::Checkbox("Spider-Verse Filter", &g_settings.spiderverse_filter)) {
+                push_post_process(g_settings);
+                dirty = true;
+                set_banner(g_settings.spiderverse_filter
+                    ? "Spider-Verse Filter ON — comic-book cel-shading, Ben-Day halftones & ink outlines active!"
+                    : "Spider-Verse Filter OFF — standard 3D rendering restored.");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Applies an Into the Spider-Verse comic-book shader (Ben-Day halftone dots, cross-hatching, cel posterization, edge chromatic aberration, and crisp ink outlines) to 3D scenes while keeping 2D HUD, menus, and subtitles razor-sharp.");
+            }
+
+            ImGui::Indent(24.0f);
+            if (ImGui::Checkbox("12 FPS Stepped Character Animation (On Twos)", &g_settings.spiderverse_choppy_anim)) {
+                push_post_process(g_settings);
+                dirty = true;
+                set_banner(g_settings.spiderverse_choppy_anim
+                    ? "12 FPS Character Animation ON — characters animate on twos while camera stays silky smooth!"
+                    : "12 FPS Character Animation OFF — full high-FPS character interpolation restored.");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Quantizes 3D character skeletal animation to 12 FPS (\"on twos\") while keeping camera motion, static NYC buildings, and 2D HUD at full interpolated high FPS.");
+            }
+            ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.62f, 1.0f), "Into the Spider-Verse Comic-Book Aesthetic");
+            ImGui::TextWrapped(
+                "Transforms 3D scenes with bold depth/Sobel ink outlines, cel-shaded color bands, vibrant saturation, "
+                "shadow Ben-Day halftone dots, mid-tone cross-hatching, and subtle edge red/cyan print fringing. "
+                "2D HUD, menus, fonts, and subtitles render after this pass so text stays sharp.");
+            ImGui::Spacing();
+            ImGui::TextColored(
+                g_settings.spiderverse_filter ? ImVec4(1.0f, 0.48f, 0.72f, 1.0f) : ImVec4(0.55f, 0.78f, 1.0f, 1.0f),
+                "Current Mode: %s   |   Character Anim: %s",
+                g_settings.spiderverse_filter ? "Spider-Verse Active (ON)" : "Standard 3D (OFF)",
+                g_settings.spiderverse_choppy_anim ? "12 FPS Stepped (On Twos)" : "Smooth Interpolated");
             ImGui::Unindent(24.0f);
 
             ImGui::Spacing();

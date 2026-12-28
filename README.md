@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v1.1.0)
+## Download & Install (v2.0.0)
 
 Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
@@ -27,7 +27,21 @@ Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v1.1.0
+### What's New in v2.0.0
+
+* **"Into the Spider-Verse" 3D Comic-Book Visual Filter (Windows & Linux):**
+  * Dedicated RT64 3D post-processing shader pass (`SpiderVersePS.hlsl`, DXIL + SPIR-V, non-MSAA & MSAA variants) toggleable live from both **SpideyLauncher → Mods** and the in-game **`[F2]` → Mods** tab (`spiderverse_filter = false` by default, zero restart required).
+  * **Crisp Black India Ink Outlines:** Linearized depth-buffer silhouette edge detection combined with luminance Sobel crease detection around Spider-Man, enemies, and NYC geometry.
+  * **Halftone / Ben-Day Dots & Cross-Hatching:** Resolution-independent rotated Ben-Day dot screens in shadows, diagonal ink cross-hatching lines in mid-tones, and highlight pop dots.
+  * **Cel Posterization, Vibrancy & Edge Chromatic Aberration:** 5-band comic cel-shading, boosted saturation with violet-indigo shadows and warm highlights, and subtle radial red/cyan print misregistration toward screen edges.
+  * **True 2D UI & Subtitle Exclusion:** Executes immediately after 3D perspective geometry and before 2D HUD (Spidey Compass, health/web bars, mission banners, pause menus, N64 fonts) and ImGui overlays (`[F2]` menu & subtitles) so all text remains razor-sharp. Pure 2D screens (comic cutscenes, title screens) remain untouched.
+* **Optional 12 FPS ("On Twos") Stepped Character Animation:**
+  * Secondary sub-toggle (`spiderverse_choppy_anim = false` by default) in both **SpideyLauncher → Mods** and **`[F2]` → Mods** that quantizes dynamic 3D character skeletal animations to **12 FPS** while keeping camera movement, static city rooftops, and 2D HUD gliding at full interpolated high FPS (60–240 Hz).
+* **Spider-Noir Cinematic Black & White Film Filter (Windows & Linux):**
+  * Toggleable live from both **SpideyLauncher → Mods** and **`[F2]` → Mods** (`noir_filter = false` by default). Transforms all in-game textures, 3D lighting, and cutscenes into a 1930s film noir look with panchromatic silver-halide grading, deep chiaroscuro shadows, silver highlights, soft cinema vignette, and subtle 35mm film grain.
+* **Includes All v1.1.0 & v1.0.0 Features:** Black Suit Venom live palette mod, verbatim in-game subtitles with speaker badges & multi-cue sync, F11 legal screen freeze fix, optional auto-update banner with Later button, 180+ FPS interpolation, 16:9 frustum culling & live Draw Distance/Fog scaling, Spidey Compass fix, background Alt+Tab input protection, built-in SHA-256 auto-updater, Controller Pak auto-load, and Studio DSP audio.
+
+### Previous v1.1.0 Highlights
 
 * **New `Mods` Tab in `SpideyLauncher` & In-Game `[F2]` Menu (Windows & Linux):**
   * Added a dedicated **Mods** tab to both `SpideyLauncher` and the in-game `[F2]` overlay, kept live-synchronized via `spidey_settings.json` with mouse, keyboard, and gamepad navigation.

@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 55b5d67..62e1b49 100644
+index 55b5d67..fbcecb4 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -388,6 +388,7 @@ set (SOURCES
@@ -18,6 +18,15 @@ index 55b5d67..62e1b49 100644
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples2XPS.hlsl" "-D SAMPLES_2X")
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples4XPS.hlsl" "-D SAMPLES_4X")
  build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples8XPS.hlsl" "-D SAMPLES_8X")
+@@ -557,6 +559,8 @@ build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/DebugPS.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/Im3DPS.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/PostProcessPS.hlsl")
++build_pixel_shader(  rt64 "src/shaders/SpiderVersePS.hlsl")
++build_pixel_shader(  rt64 "src/shaders/SpiderVersePS.hlsl" "src/shaders/SpiderVersePSMS.hlsl" "-D MULTISAMPLING")
+ 
+ target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/src)
+ 
 diff --git a/src/common/rt64_math.cpp b/src/common/rt64_math.cpp
 index c20fb51..8fa91ef 100644
 --- a/src/common/rt64_math.cpp
@@ -3980,6 +3989,30 @@ index 9ab24f8..f42cb99 100644
      }
  
      void State::dumpRDRAM(const std::string &path) {
+diff --git a/src/hle/rt64_workload.cpp b/src/hle/rt64_workload.cpp
+index b4c85f5..68c08f6 100644
+--- a/src/hle/rt64_workload.cpp
++++ b/src/hle/rt64_workload.cpp
+@@ -84,6 +84,7 @@ namespace RT64 {
+         drawData.prevProjTransforms.clear();
+         drawData.prevViewProjTransforms.clear();
+         drawData.lerpWorldTransforms.clear();
++        drawData.steppedWorldTransforms.clear();
+         drawData.prevWorldTransforms.clear();
+         drawData.invTWorldTransforms.clear();
+         drawData.triPosFloats.clear();
+diff --git a/src/hle/rt64_workload.h b/src/hle/rt64_workload.h
+index 8ea27d5..cc1680e 100644
+--- a/src/hle/rt64_workload.h
++++ b/src/hle/rt64_workload.h
+@@ -55,6 +55,7 @@ namespace RT64 {
+         std::vector<interop::float4x4> prevWorldTransforms;
+         std::vector<interop::float4x4> invTWorldTransforms;
+         std::vector<interop::float4x4> lerpWorldTransforms;
++        std::vector<interop::float4x4> steppedWorldTransforms;
+         std::vector<interop::RDPTile> rdpTiles;
+         std::vector<interop::RDPTile> lerpRdpTiles;
+         std::vector<interop::GPUTile> gpuTiles;
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
 index 5a331aa..e8159cf 100644
 --- a/src/hle/rt64_workload_queue.cpp
@@ -4286,8 +4319,35 @@ index de997a0..4af2f04 100644
  
              bufferPair.defaultViews.reserve(u.formatViews.size());
              for (RenderFormat format : u.formatViews) {
+diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
+index 69a82ac..e389677 100644
+--- a/src/render/rt64_descriptor_sets.h
++++ b/src/render/rt64_descriptor_sets.h
+@@ -674,4 +674,22 @@ namespace RT64 {
+             }
+         }
+     };
++
++    struct SpiderVerseDescriptorSet : RenderDescriptorSetBase {
++        uint32_t gColor;
++        uint32_t gDepth;
++        uint32_t gSampler;
++
++        SpiderVerseDescriptorSet(const SamplerLibrary &samplerLibrary, RenderDevice *device = nullptr) {
++            builder.begin();
++            gColor = builder.addTexture(1);
++            gDepth = builder.addTexture(2);
++            gSampler = builder.addImmutableSampler(3, samplerLibrary.linear.clampClamp.get());
++            builder.end();
++
++            if (device != nullptr) {
++                create(device);
++            }
++        }
++    };
+ };
 diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
-index 133c039..4f8e63c 100644
+index 133c039..164b503 100644
 --- a/src/render/rt64_framebuffer_renderer.cpp
 +++ b/src/render/rt64_framebuffer_renderer.cpp
 @@ -3,6 +3,7 @@
@@ -4298,7 +4358,15 @@ index 133c039..4f8e63c 100644
  
  #include "../include/rt64_extended_gbi.h"
  
-@@ -148,6 +149,11 @@ namespace RT64 {
+@@ -12,6 +13,7 @@
+ #include "gbi/rt64_f3d.h"
+ #include "shared/rt64_framebuffer_params.h"
+ #include "shared/rt64_raster_params.h"
++#include "shared/rt64_spiderverse.h"
+ 
+ #include "rt64_descriptor_sets.h"
+ #include "rt64_render_worker.h"
+@@ -148,6 +150,11 @@ namespace RT64 {
          frameParams.frameCount = 0;
          frameParams.viewUbershaders = false;
          frameParams.ditherNoiseStrength = 1.0f;
@@ -4310,7 +4378,16 @@ index 133c039..4f8e63c 100644
  
          shaderUploader = std::make_unique<BufferUploader>(worker->device);
          descCommonSet = std::make_unique<FramebufferRendererDescriptorCommonSet>(shaderLibrary->samplerLibrary, worker->device->getCapabilities().raytracing, worker->device);
-@@ -174,6 +180,12 @@ namespace RT64 {
+@@ -161,6 +168,8 @@ namespace RT64 {
+     }
+ 
+     FramebufferRenderer::~FramebufferRenderer() {
++        spiderVerseScratchTextureView.reset();
++        spiderVerseScratchTexture.reset();
+         dummyColorTargetView.reset();
+         dummyDepthTargetView.reset();
+         dummyColorTarget.reset();
+@@ -174,6 +183,12 @@ namespace RT64 {
          rspSmoothNormalVector.clear();
          frameParams.viewUbershaders = ubershadersVisible;
          frameParams.ditherNoiseStrength = ditherNoiseStrength;
@@ -4323,7 +4400,141 @@ index 133c039..4f8e63c 100644
          framebufferCount = 0;
  
          // Create dummy color target if it hasn't been created yet.
-@@ -1335,21 +1347,47 @@ namespace RT64 {
+@@ -1233,7 +1248,7 @@ namespace RT64 {
+         thread_local std::vector<RenderTextureBarrier> startBarriers;
+         startBarriers.clear();
+ 
+-        const Framebuffer &framebuffer = framebufferVector[framebufferIndex];
++        Framebuffer &framebuffer = framebufferVector[framebufferIndex];
+         for (RenderTarget *target : framebuffer.transitionRenderTargetSet) {
+             startBarriers.emplace_back(RenderTextureBarrier(target->getResolvedTexture(), RenderTextureLayout::SHADER_READ));
+         }
+@@ -1297,10 +1312,124 @@ namespace RT64 {
+                 const RasterScene &rasterScene = targetDrawCall.rasterScenes[pair.first];
+                 submitDepthAccess(worker, targetDrawCall.fbStorage, false, depthState);
+                 submitRasterScene(worker, framebuffer, targetDrawCall.fbStorage, rasterScene, depthState);
++                if (rasterScene.spiderVerseAfter) {
++                    submitSpiderVersePass(worker, framebuffer, targetDrawCall.fbStorage, depthState);
++                }
+             }
+         }
+     }
+ 
++    void FramebufferRenderer::submitSpiderVersePass(RenderWorker *worker, Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, bool &depthState) {
++        if (fbStorage == nullptr || fbStorage->colorTarget == nullptr || fbStorage->depthTarget == nullptr) {
++            return;
++        }
++
++        RenderTarget *colorTarget = fbStorage->colorTarget;
++        RenderTarget *depthTarget = fbStorage->depthTarget;
++        if (colorTarget->texture == nullptr || depthTarget->texture == nullptr || colorTarget->width == 0 || colorTarget->height == 0) {
++            return;
++        }
++
++        const bool usesMSAA = (colorTarget->multisampling.sampleCount > 1);
++        const ShaderRecord &svShader = (usesMSAA && shaderLibrary->spiderVerseMS.pipeline != nullptr)
++            ? shaderLibrary->spiderVerseMS
++            : shaderLibrary->spiderVerse;
++        if (svShader.pipeline == nullptr || svShader.pipelineLayout == nullptr) {
++            return;
++        }
++
++        colorTarget->setupColorFramebuffer(worker);
++
++        if (framebuffer.spiderVerseDescSet == nullptr) {
++            framebuffer.spiderVerseDescSet = std::make_unique<SpiderVerseDescriptorSet>(shaderLibrary->samplerLibrary, worker->device);
++        }
++
++        // End active render pass before resolve/copy/layout transitions (required by Vulkan).
++        worker->commandList->setFramebuffer(nullptr);
++
++        // Snapshot current 3D color buffer into a separate single-sampled SRV texture so we can
++        // read it (with chromatic aberration + Sobel) while writing stylized output back to colorTarget.
++        RenderTexture *srcColor = nullptr;
++        RenderTextureView *srcColorView = nullptr;
++        if (usesMSAA) {
++            colorTarget->markForResolve();
++            colorTarget->resolveTarget(worker, shaderLibrary);
++            srcColor = colorTarget->resolvedTexture.get();
++            srcColorView = colorTarget->resolvedTextureView.get();
++        }
++        else {
++            if (spiderVerseScratchTexture == nullptr ||
++                spiderVerseScratchWidth != colorTarget->width ||
++                spiderVerseScratchHeight != colorTarget->height ||
++                spiderVerseScratchFormat != colorTarget->format) {
++                spiderVerseScratchTextureView.reset();
++                spiderVerseScratchTexture.reset();
++                spiderVerseScratchTexture = worker->device->createTexture(RenderTextureDesc::ColorTarget(colorTarget->width, colorTarget->height, colorTarget->format));
++                if (spiderVerseScratchTexture != nullptr) {
++                    spiderVerseScratchTextureView = spiderVerseScratchTexture->createTextureView(RenderTextureViewDesc::Texture2D(colorTarget->format));
++                    spiderVerseScratchTexture->setName("Spider-Verse 3D Color Copy");
++                    spiderVerseScratchWidth = colorTarget->width;
++                    spiderVerseScratchHeight = colorTarget->height;
++                    spiderVerseScratchFormat = colorTarget->format;
++                }
++            }
++            if (spiderVerseScratchTexture == nullptr) {
++                return;
++            }
++
++            RenderTextureBarrier copyBarriers[] = {
++                RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COPY_SOURCE),
++                RenderTextureBarrier(spiderVerseScratchTexture.get(), RenderTextureLayout::COPY_DEST)
++            };
++            worker->commandList->barriers(RenderBarrierStage::COPY, copyBarriers, uint32_t(std::size(copyBarriers)));
++            worker->commandList->copyTexture(spiderVerseScratchTexture.get(), colorTarget->texture.get());
++            srcColor = spiderVerseScratchTexture.get();
++            srcColorView = spiderVerseScratchTextureView.get();
++        }
++
++        if (srcColor == nullptr) {
++            return;
++        }
++
++        framebuffer.spiderVerseDescSet->setTexture(framebuffer.spiderVerseDescSet->gColor, srcColor, RenderTextureLayout::SHADER_READ, srcColorView);
++        framebuffer.spiderVerseDescSet->setTexture(framebuffer.spiderVerseDescSet->gDepth, depthTarget->texture.get(), RenderTextureLayout::SHADER_READ, depthTarget->textureView.get());
++
++        RenderTextureBarrier prePassBarriers[] = {
++            RenderTextureBarrier(srcColor, RenderTextureLayout::SHADER_READ),
++            RenderTextureBarrier(depthTarget->texture.get(), RenderTextureLayout::SHADER_READ),
++            RenderTextureBarrier(colorTarget->texture.get(), RenderTextureLayout::COLOR_WRITE)
++        };
++        worker->commandList->barriers(RenderBarrierStage::GRAPHICS, prePassBarriers, uint32_t(std::size(prePassBarriers)));
++
++        // Bind color-only framebuffer so depthTarget is safely readable as a shader resource.
++        worker->commandList->setFramebuffer(colorTarget->textureFramebuffer.get());
++        worker->commandList->setViewports(RenderViewport(0.0f, 0.0f, float(colorTarget->width), float(colorTarget->height)));
++        worker->commandList->setScissors(RenderRect(0, 0, int32_t(colorTarget->width), int32_t(colorTarget->height)));
++
++        interop::SpiderVerseCB svCB;
++        svCB.viewportSize = { std::max(framebuffer.viewport.width, 1.0f), std::max(framebuffer.viewport.height, 1.0f) };
++        svCB.textureSize = { float(colorTarget->width), float(colorTarget->height) };
++        svCB.intensity = 1.0f;
++        svCB.chromaticStrength = 1.0f;
++        svCB.outlineStrength = 1.0f;
++        svCB.halftoneStrength = 1.0f;
++
++        worker->commandList->setPipeline(svShader.pipeline.get());
++        worker->commandList->setGraphicsPipelineLayout(svShader.pipelineLayout.get());
++        worker->commandList->setGraphicsDescriptorSet(framebuffer.spiderVerseDescSet->get(), 0);
++        worker->commandList->setGraphicsPushConstants(0, &svCB);
++        worker->commandList->setVertexBuffers(0, nullptr, 0, nullptr);
++        worker->commandList->drawInstanced(3, 1, 0, 0);
++
++        colorTarget->markForResolve();
++
++        // End Spider-Verse render pass and restore color + depth framebuffer so subsequent 2D HUD, menus, and N64 fonts render cleanly on top.
++        worker->commandList->setFramebuffer(nullptr);
++        worker->commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(depthTarget->texture.get(), RenderTextureLayout::DEPTH_WRITE));
++        worker->commandList->setFramebuffer(fbStorage->colorDepthWrite.get());
++        depthState = false;
++    }
++
+     void FramebufferRenderer::waitForUploaders() {
+         shaderUploader->wait();
+ 
+@@ -1335,21 +1464,47 @@ namespace RT64 {
          }
  
          Framebuffer &framebuffer = framebufferVector[framebufferCount - 1];
@@ -4372,7 +4583,42 @@ index 133c039..4f8e63c 100644
          rendererPipelineLayout = rasterShaderUber->pipelineLayout.get();
          postBlendDitherNoiseAddPipeline = rasterShaderUber->postBlendDitherNoiseAddPipeline.get();
          postBlendDitherNoiseSubPipeline = rasterShaderUber->postBlendDitherNoiseSubPipeline.get();
-@@ -1538,8 +1576,8 @@ namespace RT64 {
+@@ -1399,6 +1554,7 @@ namespace RT64 {
+                 targetDrawCall.rasterScenes.push_back(rasterScene);
+                 targetDrawCall.sceneIndices.push_back({ sceneIndex, false });
+                 rasterScene.instanceIndices.clear();
++                rasterScene.spiderVerseAfter = false;
+ 
+                 return true;
+             }
+@@ -1450,6 +1606,26 @@ namespace RT64 {
+         uint32_t vertexTestZFaceIndicesStart = 0;
+         int32_t vertexTestZCallIndex = -1;
+         RenderViewport viewportClip;
++
++        // When the Into the Spider-Verse filter is active, locate the final 3D Perspective projection
++        // so we can run the stylized comic pass right after 3D geometry and BEFORE 2D HUD, menus, and fonts.
++        int32_t spiderVerseAfterProj = -1;
++        if (GetPostProcessParams().spiderVerseFilter != 0 &&
++            p.fbStorage->colorTarget != nullptr &&
++            p.fbStorage->depthTarget != nullptr) {
++            uint32_t scanCallCount = 0;
++            for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (scanCallCount < p.maxGameCall); pr++) {
++                const Projection &scanProj = fbPair.projections[pr];
++                if (scanProj.scissorRect.isNull()) {
++                    continue;
++                }
++                if (scanProj.type == Projection::Type::Perspective && scanProj.gameCallCount > 0) {
++                    spiderVerseAfterProj = static_cast<int32_t>(pr);
++                }
++                scanCallCount += scanProj.gameCallCount;
++            }
++        }
++
+         for (uint32_t pr = 0; (pr < fbPair.projectionCount) && (globalCallIndex < p.maxGameCall); pr++) {
+             const Projection &proj = fbPair.projections[pr];
+             if (proj.scissorRect.isNull()) {
+@@ -1538,8 +1714,8 @@ namespace RT64 {
                      float invRatioScale = 1.0f / aspectRatioScale;
                      int32_t horizontalMisalignment = 0;
  
@@ -4383,6 +4629,60 @@ index 133c039..4f8e63c 100644
                          invRatioScale = 1.0f;
                      }
                      // A regular rectangle that should correct its misalignment.
+@@ -1764,6 +1940,13 @@ namespace RT64 {
+                 instanceDrawCallVector.push_back(instanceDrawCall);
+                 globalCallIndex++;
+             }
++
++            // Flush the 3D scene and schedule the Spider-Verse post-process pass immediately before 2D HUD draws.
++            if (static_cast<int32_t>(pr) == spiderVerseAfterProj) {
++                if (checkRasterScene(rasterScene)) {
++                    targetDrawCall.rasterScenes.back().spiderVerseAfter = true;
++                }
++            }
+         }
+ 
+ #   if RT_ENABLED
+diff --git a/src/render/rt64_framebuffer_renderer.h b/src/render/rt64_framebuffer_renderer.h
+index 3add9c3..98889e8 100644
+--- a/src/render/rt64_framebuffer_renderer.h
++++ b/src/render/rt64_framebuffer_renderer.h
+@@ -38,6 +38,7 @@ namespace RT64 {
+ 
+     struct RasterScene {
+         std::vector<uint32_t> instanceIndices;
++        bool spiderVerseAfter = false;
+ 
+         RasterScene();
+     };
+@@ -100,6 +101,11 @@ namespace RT64 {
+         bool descriptorTextureReplacementMapEnabled = false;
+         std::unique_ptr<RSPSmoothNormalDescriptorSet> smoothDescSet;
+         std::unique_ptr<RSPVertexTestZDescriptorSet> vertexTestZSet;
++        std::unique_ptr<RenderTexture> spiderVerseScratchTexture;
++        std::unique_ptr<RenderTextureView> spiderVerseScratchTextureView;
++        uint32_t spiderVerseScratchWidth = 0;
++        uint32_t spiderVerseScratchHeight = 0;
++        RenderFormat spiderVerseScratchFormat = RenderFormat::UNKNOWN;
+         interop::FrameParams frameParams;
+         const ShaderLibrary *shaderLibrary = nullptr;
+ 
+@@ -115,6 +121,7 @@ namespace RT64 {
+             std::unique_ptr<RenderBuffer> paramsBuffer;
+             std::unique_ptr<FramebufferRendererDescriptorFramebufferSet> descRealFbSet;
+             std::unique_ptr<FramebufferRendererDescriptorFramebufferSet> descDummyFbSet;
++            std::unique_ptr<SpiderVerseDescriptorSet> spiderVerseDescSet;
+             std::set<RenderTarget *> transitionRenderTargetSet;
+             RenderTargetDrawCall renderTargetDrawCall;
+             RenderViewport viewport;
+@@ -165,6 +172,7 @@ namespace RT64 {
+         void submitRSPSmoothNormalCompute(RenderWorker *worker, const OutputBuffers *outputBuffers);
+         bool submitDepthAccess(RenderWorker *worker, RenderFramebufferStorage *fbStorage, bool readOnly, bool &depthState);
+         void submitRasterScene(RenderWorker *worker, const Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, const RasterScene &rasterScene, bool &depthState);
++        void submitSpiderVersePass(RenderWorker *worker, Framebuffer &framebuffer, RenderFramebufferStorage *fbStorage, bool &depthState);
+         void addFramebuffer(const DrawParams &p);
+         void endFramebuffers(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool rtEnabled);
+         void recordSetup(RenderWorker *worker, std::vector<BufferUploader *> bufferUploaders, RSPProcessor *rspProcessor, VertexProcessor *vertexProcessor, const OutputBuffers *outputBuffers, bool rtEnabled);
 diff --git a/src/render/rt64_fsr4.cpp b/src/render/rt64_fsr4.cpp
 new file mode 100644
 index 0000000..2db9815
@@ -5193,7 +5493,7 @@ index 82d8a36..847c29e 100644
          void downsampleTarget(RenderWorker *worker, const ShaderLibrary *shaderLibrary);
          void resolveTarget(RenderWorker *worker, const ShaderLibrary *shaderLibrary);
 diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
-index d1c5273..3663fb9 100644
+index d1c5273..625d265 100644
 --- a/src/render/rt64_shader_library.cpp
 +++ b/src/render/rt64_shader_library.cpp
 @@ -41,6 +41,7 @@
@@ -5204,7 +5504,16 @@ index d1c5273..3663fb9 100644
  #include "shaders/TextureResolveSamples2XPS.hlsl.spirv.h"
  #include "shaders/TextureResolveSamples4XPS.hlsl.spirv.h"
  #include "shaders/TextureResolveSamples8XPS.hlsl.spirv.h"
-@@ -87,6 +88,7 @@
+@@ -52,6 +53,8 @@
+ #include "shaders/DebugPS.hlsl.spirv.h"
+ #include "shaders/Im3DPS.hlsl.spirv.h"
+ #include "shaders/PostProcessPS.hlsl.spirv.h"
++#include "shaders/SpiderVersePS.hlsl.spirv.h"
++#include "shaders/SpiderVersePSMS.hlsl.spirv.h"
+ 
+ #ifdef _WIN32
+ #   include "shaders/FbChangesClearCS.hlsl.dxil.h"
+@@ -87,6 +90,7 @@
  #   include "shaders/RtCopyDepthToColor8XPS.hlsl.dxil.h"
  #   include "shaders/TextureCopyPS.hlsl.dxil.h"
  #   include "shaders/TextureDecodeCS.hlsl.dxil.h"
@@ -5212,7 +5521,16 @@ index d1c5273..3663fb9 100644
  #   include "shaders/TextureResolveSamples2XPS.hlsl.dxil.h"
  #   include "shaders/TextureResolveSamples4XPS.hlsl.dxil.h"
  #   include "shaders/TextureResolveSamples8XPS.hlsl.dxil.h"
-@@ -132,6 +134,7 @@
+@@ -98,6 +102,8 @@
+ #   include "shaders/DebugPS.hlsl.dxil.h"
+ #   include "shaders/Im3DPS.hlsl.dxil.h"
+ #   include "shaders/PostProcessPS.hlsl.dxil.h"
++#   include "shaders/SpiderVersePS.hlsl.dxil.h"
++#   include "shaders/SpiderVersePSMS.hlsl.dxil.h"
+ #elif defined(__APPLE__)
+ #   include "shaders/FbChangesClearCS.hlsl.metal.h"
+ #   include "shaders/FbChangesDrawColorPS.hlsl.metal.h"
+@@ -132,6 +138,7 @@
  #   include "shaders/RtCopyDepthToColor8XPS.hlsl.metal.h"
  #   include "shaders/TextureCopyPS.hlsl.metal.h"
  #   include "shaders/TextureDecodeCS.hlsl.metal.h"
@@ -5220,7 +5538,21 @@ index d1c5273..3663fb9 100644
  #   include "shaders/TextureResolveSamples2XPS.hlsl.metal.h"
  #   include "shaders/TextureResolveSamples4XPS.hlsl.metal.h"
  #   include "shaders/TextureResolveSamples8XPS.hlsl.metal.h"
-@@ -583,6 +586,20 @@ namespace RT64 {
+@@ -143,10 +150,13 @@
+ #   include "shaders/DebugPS.hlsl.metal.h"
+ #   include "shaders/Im3DPS.hlsl.metal.h"
+ #   include "shaders/PostProcessPS.hlsl.metal.h"
++#   include "shaders/SpiderVersePS.hlsl.metal.h"
++#   include "shaders/SpiderVersePSMS.hlsl.metal.h"
+ #endif
+ 
+ #include "shared/rt64_fb_common.h"
+ #include "shared/rt64_fb_reinterpret.h"
++#include "shared/rt64_spiderverse.h"
+ #include "shared/rt64_texture_copy.h"
+ #include "shared/rt64_video_interface.h"
+ 
+@@ -583,6 +593,20 @@ namespace RT64 {
              textureDecode.pipeline = device->createComputePipeline(pipelineDesc);
          }
  
@@ -5241,11 +5573,50 @@ index d1c5273..3663fb9 100644
          // Video Interface.
          {
              std::unique_ptr<RenderShader> regularShader = device->createShader(CREATE_SHADER_INPUTS(VideoInterfacePSRegularBlobDXIL, VideoInterfacePSRegularBlobSPIRV, VideoInterfacePSRegularBlobMSL, "PSMain", shaderFormat));
+@@ -915,5 +939,38 @@ namespace RT64 {
+             pipelineDesc.pixelShader = pixelShader.get();
+             textureResolve.pipeline = device->createGraphicsPipeline(pipelineDesc);
+         }
++
++        // Spider-Verse 3D Comic-Book Post-Process (non-MSAA and MSAA variants).
++        {
++            SpiderVerseDescriptorSet descriptorSet(samplerLibrary);
++            layoutBuilder.begin();
++            layoutBuilder.addPushConstant(0, 0, sizeof(interop::SpiderVerseCB), RenderShaderStageFlag::PIXEL);
++            layoutBuilder.addDescriptorSet(descriptorSet);
++            layoutBuilder.end();
++            spiderVerse.pipelineLayout = layoutBuilder.create(device);
++            spiderVerseMS.pipelineLayout = layoutBuilder.create(device);
++
++            std::unique_ptr<RenderShader> pixelShader = device->createShader(CREATE_SHADER_INPUTS(SpiderVersePSBlobDXIL, SpiderVersePSBlobSPIRV, SpiderVersePSBlobMSL, "PSMain", shaderFormat));
++            RenderGraphicsPipelineDesc pipelineDesc;
++            pipelineDesc.pipelineLayout = spiderVerse.pipelineLayout.get();
++            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
++            pipelineDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(usesHDR);
++            pipelineDesc.renderTargetCount = 1;
++            pipelineDesc.vertexShader = fullScreenVertexShader.get();
++            pipelineDesc.pixelShader = pixelShader.get();
++            pipelineDesc.multisampling = RenderMultisampling();
++            spiderVerse.pipeline = device->createGraphicsPipeline(pipelineDesc);
++
++            if (multisampling.sampleCount > 1) {
++                std::unique_ptr<RenderShader> pixelShaderMS = device->createShader(CREATE_SHADER_INPUTS(SpiderVersePSMSBlobDXIL, SpiderVersePSMSBlobSPIRV, SpiderVersePSMSBlobMSL, "PSMain", shaderFormat));
++                pipelineDesc.pipelineLayout = spiderVerseMS.pipelineLayout.get();
++                pipelineDesc.pixelShader = pixelShaderMS.get();
++                pipelineDesc.multisampling = multisampling;
++                spiderVerseMS.pipeline = device->createGraphicsPipeline(pipelineDesc);
++            }
++            else {
++                spiderVerseMS.pipeline.reset();
++            }
++        }
+     }
+ };
 diff --git a/src/render/rt64_shader_library.h b/src/render/rt64_shader_library.h
-index 641f3ec..997be23 100644
+index 641f3ec..d0cbd54 100644
 --- a/src/render/rt64_shader_library.h
 +++ b/src/render/rt64_shader_library.h
-@@ -52,6 +52,7 @@ namespace RT64 {
+@@ -52,11 +52,14 @@ namespace RT64 {
          ShaderRecord rtCopyColorToDepthMS;
          ShaderRecord rtCopyDepthToColorMS;
          ShaderRecord textureDecode;
@@ -5253,6 +5624,13 @@ index 641f3ec..997be23 100644
          ShaderRecord textureCopy;
          ShaderRecord textureResolve;
          ShaderRecord videoInterfaceLinear;
+         ShaderRecord videoInterfaceNearest;
+         ShaderRecord videoInterfacePixel;
++        ShaderRecord spiderVerse;
++        ShaderRecord spiderVerseMS;
+ 
+         ShaderLibrary(bool usesHDR, bool usesHardwareResolve);
+         ~ShaderLibrary();
 diff --git a/src/render/rt64_texture.h b/src/render/rt64_texture.h
 index 95618bc..b7357ad 100644
 --- a/src/render/rt64_texture.h
@@ -5377,21 +5755,174 @@ index 0848f3e..2a5665b 100644
  
                      for (const ReplacementMapAddition &addition : replacementMapAdditions) {
 diff --git a/src/render/rt64_transform_processor.cpp b/src/render/rt64_transform_processor.cpp
-index cd8004d..ebf2561 100644
+index cd8004d..6e1a388 100644
 --- a/src/render/rt64_transform_processor.cpp
 +++ b/src/render/rt64_transform_processor.cpp
-@@ -39,8 +39,8 @@ namespace RT64 {
+@@ -3,6 +3,9 @@
+ //
+ 
+ #include "rt64_transform_processor.h"
++#include "rt64_vi_renderer.h"
++
++#include <cmath>
+ 
+ #include "common/rt64_math.h"
+ #include "hle/rt64_game_frame.h"
+@@ -19,7 +22,54 @@ namespace RT64 {
+         bufferUploader = std::make_unique<BufferUploader>(worker->device);
+     }
+ 
++    static inline bool isPerspectiveWorldTransform(const DrawData &drawData, size_t t) {
++        if (t >= drawData.worldTransformVertexIndices.size()) {
++            return false;
++        }
++        const uint32_t vtxIdx = drawData.worldTransformVertexIndices[t];
++        if (vtxIdx >= drawData.viewProjIndices.size()) {
++            return false;
++        }
++        const uint16_t vpIdx = drawData.viewProjIndices[vtxIdx];
++        if (vpIdx >= drawData.projTransforms.size()) {
++            return false;
++        }
++        const hlslpp::float4x4 &proj = drawData.projTransforms[vpIdx];
++        // Perspective matrices have non-zero m[2][3] (-1 or +1) and m[3][3] == 0;
++        // 2D Orthographic HUD/menu matrices have m[2][3] == 0 and m[3][3] == 1.
++        return std::fabs(static_cast<float>(proj[2][3])) > 0.01f;
++    }
++
++    static inline bool isLargeTeleport(const hlslpp::float4x4 &a, const hlslpp::float4x4 &b) {
++        const float dx = static_cast<float>(a[3][0]) - static_cast<float>(b[3][0]);
++        const float dy = static_cast<float>(a[3][1]) - static_cast<float>(b[3][1]);
++        const float dz = static_cast<float>(a[3][2]) - static_cast<float>(b[3][2]);
++        return (dx * dx + dy * dy + dz * dz) > (600.0f * 600.0f);
++    }
++
+     void TransformProcessor::process(const ProcessParams &p) {
++        const bool choppyAnim = (GetPostProcessParams().spiderVerseChoppyAnim != 0);
++        bool advancePose = false;
++        uint64_t curStepBucket = 0;
++        if (choppyAnim) {
++            const auto now = std::chrono::steady_clock::now();
++            if (!animClockInitialized) {
++                animClockStart = now;
++                lastAnimStepBucket = 0;
++                animClockInitialized = true;
++                advancePose = true;
++            }
++            else {
++                const double elapsedSec = std::chrono::duration<double>(now - animClockStart).count();
++                // Quantize character skeletal animation updates to 12 FPS ("on twos")
++                curStepBucket = static_cast<uint64_t>(elapsedSec * 12.0);
++                advancePose = (curStepBucket != lastAnimStepBucket);
++            }
++        }
++        else {
++            animClockInitialized = false;
++        }
++
+         for (uint32_t w : p.curFrame->workloads) {
+             Workload &workload = p.workloadQueue->workloads[w];
+             DrawData &drawData = workload.drawData;
+@@ -31,19 +81,59 @@ namespace RT64 {
+             invTWorldTransforms.clear();
+             prevWorldTransforms.clear();
+ 
++            if (!choppyAnim && !drawData.steppedWorldTransforms.empty()) {
++                drawData.steppedWorldTransforms.clear();
++            }
++
+             hlslpp::float4x4 prevMatrix, curMatrix, invMatrix, invTMatrix;
+ 
+             // Match with the previous frame and interpolate the transforms.
+             if (prevFrameValid) {
+                 const GameFrameMap::WorkloadMap &workloadMap = p.curFrame->frameMap.workloads[w];
                  const DrawData &prevDrawData = p.workloadQueue->workloads[workloadMap.prevWorkloadIndex].drawData;
++                const bool initStepped = choppyAnim && (drawData.steppedWorldTransforms.size() != drawData.worldTransforms.size());
++                if (initStepped) {
++                    drawData.steppedWorldTransforms.resize(drawData.worldTransforms.size());
++                }
++
                  for (size_t t = 0; t < drawData.worldTransforms.size(); t++) {
                      const GameFrameMap::TransformMap &transformMap = workloadMap.transforms[t];
 -                    if (transformMap.mapped) {
 -                        const hlslpp::float4x4 &prevTransform = prevDrawData.worldTransforms[workloadMap.transforms[t].prevTransformIndex];
-+                    if (transformMap.mapped && transformMap.prevTransformIndex < prevDrawData.worldTransforms.size()) {
+-                        const hlslpp::float4x4 &curTransform = drawData.worldTransforms[t];
++                    const hlslpp::float4x4 &curTransform = drawData.worldTransforms[t];
++
++                    if (choppyAnim && isPerspectiveWorldTransform(drawData, t)) {
++                        // Hold dynamic 3D character/skeletal poses on a 12 Hz cadence while keeping
++                        // camera ProjectionProcessor, static world geometry, and 2D HUD at full FPS.
++                        hlslpp::float4x4 heldMatrix = curTransform;
++                        if (initStepped) {
++                            if (!advancePose && transformMap.mapped &&
++                                transformMap.prevTransformIndex < prevDrawData.steppedWorldTransforms.size()) {
++                                const hlslpp::float4x4 &prevHeld = prevDrawData.steppedWorldTransforms[transformMap.prevTransformIndex];
++                                if (!isLargeTeleport(prevHeld, curTransform)) {
++                                    heldMatrix = prevHeld;
++                                }
++                            }
++                            drawData.steppedWorldTransforms[t] = heldMatrix;
++                        }
++                        else {
++                            if (advancePose || isLargeTeleport(drawData.steppedWorldTransforms[t], curTransform)) {
++                                drawData.steppedWorldTransforms[t] = curTransform;
++                            }
++                            heldMatrix = drawData.steppedWorldTransforms[t];
++                        }
++
++                        invMatrix = hlslpp::inverse(heldMatrix);
++                        invTMatrix = hlslpp::transpose(invMatrix);
++                        lerpWorldTransforms.emplace_back(heldMatrix);
++                        invTWorldTransforms.emplace_back(invTMatrix);
++                        prevWorldTransforms.emplace_back(heldMatrix);
++                    }
++                    else if (transformMap.mapped && transformMap.prevTransformIndex < prevDrawData.worldTransforms.size()) {
 +                        const hlslpp::float4x4 &prevTransform = prevDrawData.worldTransforms[transformMap.prevTransformIndex];
-                         const hlslpp::float4x4 &curTransform = drawData.worldTransforms[t];
                          prevMatrix = transformMap.rigidBody.lerp(p.prevFrameWeight, prevTransform, curTransform, true);
                          curMatrix = transformMap.rigidBody.lerp(p.curFrameWeight, prevTransform, curTransform, true);
-@@ -74,10 +74,12 @@ namespace RT64 {
++                        if (initStepped) {
++                            drawData.steppedWorldTransforms[t] = curTransform;
++                        }
+                         invMatrix = hlslpp::inverse(curMatrix);
+                         invTMatrix = hlslpp::transpose(invMatrix);
+                         lerpWorldTransforms.emplace_back(curMatrix);
+@@ -51,16 +141,22 @@ namespace RT64 {
+                         prevWorldTransforms.emplace_back(prevMatrix);
+                     }
+                     else {
+-                        invMatrix = hlslpp::inverse(drawData.worldTransforms[t]);
++                        if (initStepped) {
++                            drawData.steppedWorldTransforms[t] = curTransform;
++                        }
++                        invMatrix = hlslpp::inverse(curTransform);
+                         invTMatrix = hlslpp::transpose(invMatrix);
+-                        lerpWorldTransforms.emplace_back(drawData.worldTransforms[t]);
++                        lerpWorldTransforms.emplace_back(curTransform);
+                         invTWorldTransforms.emplace_back(invTMatrix);
+-                        prevWorldTransforms.emplace_back(drawData.worldTransforms[t]);
++                        prevWorldTransforms.emplace_back(curTransform);
+                     }
+                 }
+             }
+             // Copy as normal and just generate the inverse of the transforms.
+             else {
++                if (choppyAnim) {
++                    drawData.steppedWorldTransforms = drawData.worldTransforms;
++                }
+                 for (size_t t = 0; t < drawData.worldTransforms.size(); t++) {
+                     invMatrix = hlslpp::inverse(drawData.worldTransforms[t]);
+                     invTMatrix = hlslpp::transpose(invMatrix);
+@@ -68,16 +164,22 @@ namespace RT64 {
+                 }
+             }
+         }
++
++        if (choppyAnim && advancePose) {
++            lastAnimStepBucket = curStepBucket;
++        }
+     }
+     
+     void TransformProcessor::upload(const ProcessParams &p) {
          uploads.clear();
  
          for (uint32_t w : p.curFrame->workloads) {
@@ -5405,8 +5936,32 @@ index cd8004d..ebf2561 100644
              const interop::float4x4 *worldMatrices = prevFrameValid ? drawData.lerpWorldTransforms.data() : drawData.worldTransforms.data();
              const interop::float4x4 *prevWorldMatrices = prevFrameValid ? drawData.prevWorldTransforms.data() : drawData.worldTransforms.data();
              const interop::float4x4 *invTWorldMatrices = drawData.invTWorldTransforms.data();
+diff --git a/src/render/rt64_transform_processor.h b/src/render/rt64_transform_processor.h
+index 50d9b6f..3885d6c 100644
+--- a/src/render/rt64_transform_processor.h
++++ b/src/render/rt64_transform_processor.h
+@@ -4,6 +4,9 @@
+ 
+ #pragma once
+ 
++#include <chrono>
++#include <cstdint>
++
+ #include "rt64_buffer_uploader.h"
+ 
+ namespace RT64 {
+@@ -13,6 +16,9 @@ namespace RT64 {
+     struct TransformProcessor {
+         std::unique_ptr<BufferUploader> bufferUploader;
+         std::vector<BufferUploader::Upload> uploads;
++        std::chrono::steady_clock::time_point animClockStart;
++        uint64_t lastAnimStepBucket = 0;
++        bool animClockInitialized = false;
+ 
+         struct ProcessParams {
+             RenderWorker *worker = nullptr;
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
-index b4ff4e9..81f9040 100644
+index b4ff4e9..6ed1b26 100644
 --- a/src/render/rt64_vi_renderer.cpp
 +++ b/src/render/rt64_vi_renderer.cpp
 @@ -8,6 +8,12 @@
@@ -5422,7 +5977,7 @@ index b4ff4e9..81f9040 100644
      // VIRenderer
  
      VIRenderer::VIRenderer() { }
-@@ -73,10 +79,30 @@ namespace RT64 {
+@@ -73,10 +79,33 @@ namespace RT64 {
          p.commandList->setViewports(viewport);
          p.commandList->setScissors(scissor);
  
@@ -5452,14 +6007,17 @@ index b4ff4e9..81f9040 100644
 +        pushConstants.rayTracing = pp.rayTracing;
 +        pushConstants.lightingMood = pp.lightingMood;
 +        pushConstants.dynamicLighting = pp.dynamicLighting;
++        pushConstants.noirFilter = pp.noirFilter;
++        static uint32_t s_noirFrame = 0;
++        pushConstants.noirTime = float(++s_noirFrame % 1024u);
  
          p.commandList->setPipeline(shader->pipeline.get());
          p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
 diff --git a/src/render/rt64_vi_renderer.h b/src/render/rt64_vi_renderer.h
-index 8a3782a..4fd8d68 100644
+index 8a3782a..a926e90 100644
 --- a/src/render/rt64_vi_renderer.h
 +++ b/src/render/rt64_vi_renderer.h
-@@ -11,6 +11,22 @@
+@@ -11,6 +11,25 @@
  #include "rt64_shader_library.h"
  
  namespace RT64 {
@@ -5475,6 +6033,9 @@ index 8a3782a..4fd8d68 100644
 +        float    dynamicLighting = 0.65f;// 0.0=Off, 0.0..1.0=Per-pixel 3D Dynamic Lighting & Specular
 +        float    rayTracing = 0.55f;     // 0.0=Off, 0.0..1.0=Ray-Traced Reflections, GI Bounce & Contact Shading
 +        uint32_t lightingMood = 0;       // 0=NYC Golden Sunset, 1=Midnight Venom, 2=Crisp Noon, 3=Cyber Neon
++        uint32_t noirFilter = 0;         // 0=Off, 1=Spider-Noir Cinematic Black & White Filter
++        uint32_t spiderVerseFilter = 0;  // 0=Off, 1=Into the Spider-Verse 3D Comic-Book Post-Process
++        uint32_t spiderVerseChoppyAnim = 0; // 0=Off, 1=12 FPS ("On Twos") Stepped Character Animation
 +    };
 +
 +    PostProcessParams &GetPostProcessParams();
@@ -5482,7 +6043,7 @@ index 8a3782a..4fd8d68 100644
      struct VIRenderer {
          std::unique_ptr<VideoInterfaceDescriptorSet> descriptorSet;
          const RenderSampler *descriptorSetSampler = nullptr;
-@@ -29,6 +45,9 @@ namespace RT64 {
+@@ -29,6 +48,9 @@ namespace RT64 {
              UserConfiguration::Filtering filtering = UserConfiguration::Filtering::Linear;
              const VI *vi = nullptr;
              bool removeBlackBorders = false;
@@ -5492,7 +6053,7 @@ index 8a3782a..4fd8d68 100644
          };
  
          VIRenderer();
-@@ -36,4 +55,4 @@ namespace RT64 {
+@@ -36,4 +58,4 @@ namespace RT64 {
          void render(const RenderParams &p);
          static void getViewportAndScissor(const RenderSwapChain *swapChain, const VI &vi, hlslpp::float2 resolutionScale, uint32_t downsamplingScale, bool removeBlackBorders, RenderViewport &viewport, RenderRect &scissor);
      };
@@ -5794,6 +6355,226 @@ index e7895c3..45c7d74 100644
      
      // When using alpha blending, we store the blending factor into the dedicated output so the main one can be used for coverage.
      const bool alphaBlend = (otherMode.cycleType() != G_CYC_COPY) && Blender::usesAlphaBlend(otherMode);
+diff --git a/src/shaders/SpiderVersePS.hlsl b/src/shaders/SpiderVersePS.hlsl
+new file mode 100644
+index 0000000..3b1a99c
+--- /dev/null
++++ b/src/shaders/SpiderVersePS.hlsl
+@@ -0,0 +1,214 @@
++//
++// RT64 - Into the Spider-Verse Comic-Book Post-Processing Shader
++// Runs directly on the 3D scene color + depth buffers BEFORE 2D HUD, menus,
++// fonts, and ImGui overlays so UI and subtitles stay razor-sharp.
++//
++
++#include "shared/rt64_spiderverse.h"
++
++[[vk::push_constant]] ConstantBuffer<SpiderVerseCB> gConstants : register(b0);
++
++Texture2D<float4> gColor : register(t1);
++#ifdef MULTISAMPLING
++Texture2DMS<float> gDepth : register(t2);
++#else
++Texture2D<float> gDepth : register(t2);
++#endif
++SamplerState gSampler : register(s3);
++
++float svLuma(float3 c) {
++    return dot(c, float3(0.299f, 0.587f, 0.114f));
++}
++
++float svLoadDepth(int2 px, int2 maxPx) {
++    int2 c = clamp(px, int2(0, 0), maxPx);
++#ifdef MULTISAMPLING
++    return gDepth.Load(c, 0);
++#else
++    return gDepth.Load(int3(c, 0));
++#endif
++}
++
++float svLinearizeDepth(float d) {
++    // N64/RT64 perspective depth compresses near 1.0 in the distance;
++    // log-reciprocal converts silhouette jumps into consistent edge strength
++    // for both foreground characters and mid-ground buildings.
++    float invZ = 1.0f / max(1.0f - saturate(d), 0.0015f);
++    return log2(invZ);
++}
++
++float3 svLoadColor(int2 px, int2 maxPx) {
++    int2 c = clamp(px, int2(0, 0), maxPx);
++    return gColor.Load(int3(c, 0)).rgb;
++}
++
++// Smooth cel-shaded band quantization (crisp comic steps without temporal shimmer)
++float svQuantizeBand(float x, float bands) {
++    float scaled = saturate(x) * bands;
++    float baseBand = floor(scaled);
++    float fracPart = scaled - baseBand;
++    float crispStep = smoothstep(0.42f, 0.58f, fracPart);
++    return saturate((baseBand + crispStep) / bands);
++}
++
++float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
++    float2 texSize = max(gConstants.textureSize, float2(1.0f, 1.0f));
++    float2 vpSize  = max(gConstants.viewportSize, float2(1.0f, 1.0f));
++    int2 maxPx     = int2(texSize) - int2(1, 1);
++    int2 centerPx  = clamp(int2(pos.xy), int2(0, 0), maxPx);
++
++    float4 srcSample = gColor.Load(int3(centerPx, 0));
++    float2 texUV     = pos.xy / texSize;
++    float2 vpUV      = saturate(pos.xy / vpSize);
++
++    // -------------------------------------------------------------------------
++    // 1. Subtle Radial Chromatic Aberration (Comic Red / Cyan Print Misregistration)
++    // -------------------------------------------------------------------------
++    float2 radial = (vpUV - 0.5f) * 2.0f;
++    float edgeDist = length(radial);
++    float edgeMask = smoothstep(0.28f, 1.08f, edgeDist) * gConstants.chromaticStrength;
++    float2 radialDir = (edgeDist > 1e-4f) ? (radial / edgeDist) : float2(0.0f, 0.0f);
++
++    // Resolution-independent shift (~2.6 px at 1080p corners, zero in screen center)
++    float shiftPx = (vpSize.y / 420.0f) * edgeMask;
++    float2 uvShift = radialDir * (shiftPx / texSize);
++
++    // Clamp sampled UV inside active viewport so we never bleed black border margins
++    float2 maxActiveUV = saturate((vpSize - 1.0f) / texSize);
++    float2 uvR = clamp(texUV + uvShift, float2(0.0f, 0.0f), maxActiveUV);
++    float2 uvB = clamp(texUV - uvShift, float2(0.0f, 0.0f), maxActiveUV);
++
++    float3 col;
++    col.r = gColor.SampleLevel(gSampler, uvR, 0).r;
++    col.g = srcSample.g;
++    col.b = gColor.SampleLevel(gSampler, uvB, 0).b;
++
++    // -------------------------------------------------------------------------
++    // 2. Depth + Luminance Sobel Ink Outlines
++    // -------------------------------------------------------------------------
++    // Keep ink lines crisp (~1-2 px at 720p/1080p, ~2-3 px at 4K)
++    int stepPx = max(1, (int)round(vpSize.y / 720.0f));
++
++    float dTL = svLinearizeDepth(svLoadDepth(centerPx + int2(-stepPx, -stepPx), maxPx));
++    float dTC = svLinearizeDepth(svLoadDepth(centerPx + int2(      0, -stepPx), maxPx));
++    float dTR = svLinearizeDepth(svLoadDepth(centerPx + int2( stepPx, -stepPx), maxPx));
++    float dML = svLinearizeDepth(svLoadDepth(centerPx + int2(-stepPx,       0), maxPx));
++    float dMC = svLinearizeDepth(svLoadDepth(centerPx,                         maxPx));
++    float dMR = svLinearizeDepth(svLoadDepth(centerPx + int2( stepPx,       0), maxPx));
++    float dBL = svLinearizeDepth(svLoadDepth(centerPx + int2(-stepPx,  stepPx), maxPx));
++    float dBC = svLinearizeDepth(svLoadDepth(centerPx + int2(      0,  stepPx), maxPx));
++    float dBR = svLinearizeDepth(svLoadDepth(centerPx + int2( stepPx,  stepPx), maxPx));
++
++    float gxD = (dTR + 2.0f * dMR + dBR) - (dTL + 2.0f * dML + dBL);
++    float gyD = (dBL + 2.0f * dBC + dBR) - (dTL + 2.0f * dTC + dTR);
++    float depthGrad = sqrt(gxD * gxD + gyD * gyD);
++
++    // Distance attenuation so foreground characters get bold ink contours
++    // while far horizon buildings stay crisp without turning solid black.
++    float rawDepth = svLoadDepth(centerPx, maxPx);
++    float farFade  = 1.0f - smoothstep(0.992f, 0.9995f, rawDepth) * 0.45f;
++    float depthEdge = smoothstep(0.55f, 1.45f, depthGrad) * farFade;
++
++    // Color/luminance Sobel for comic creases, costume panels & architectural lines
++    float lTL = svLuma(svLoadColor(centerPx + int2(-stepPx, -stepPx), maxPx));
++    float lTC = svLuma(svLoadColor(centerPx + int2(      0, -stepPx), maxPx));
++    float lTR = svLuma(svLoadColor(centerPx + int2( stepPx, -stepPx), maxPx));
++    float lML = svLuma(svLoadColor(centerPx + int2(-stepPx,       0), maxPx));
++    float lMR = svLuma(svLoadColor(centerPx + int2( stepPx,       0), maxPx));
++    float lBL = svLuma(svLoadColor(centerPx + int2(-stepPx,  stepPx), maxPx));
++    float lBC = svLuma(svLoadColor(centerPx + int2(      0,  stepPx), maxPx));
++    float lBR = svLuma(svLoadColor(centerPx + int2( stepPx,  stepPx), maxPx));
++
++    float gxL = (lTR + 2.0f * lMR + lBR) - (lTL + 2.0f * lML + lBL);
++    float gyL = (lBL + 2.0f * lBC + lBR) - (lTL + 2.0f * lTC + lTR);
++    float lumaGrad = sqrt(gxL * gxL + gyL * gyL);
++    float lumaEdge = smoothstep(0.42f, 0.92f, lumaGrad) * 0.72f;
++
++    float inkEdge = saturate(max(depthEdge, lumaEdge) * gConstants.outlineStrength);
++
++    // -------------------------------------------------------------------------
++    // 3. Comic Cel-Shading Posterization & Vibrancy Boost
++    // -------------------------------------------------------------------------
++    float origLuma = svLuma(col);
++
++    // Quantize luminance into 5 crisp comic cel bands while keeping hue fidelity
++    float celLuma = svQuantizeBand(origLuma, 5.0f);
++    // Blend 82% quantized + 18% original so dark details remain readable
++    float targetLuma = lerp(origLuma, celLuma, 0.82f);
++    float lumaScale = targetLuma / max(origLuma, 0.002f);
++    float3 celCol = col * clamp(lumaScale, 0.35f, 1.85f);
++
++    // Boost comic vibrancy / saturation
++    float celLumaPost = svLuma(celCol);
++    celCol = lerp(celLumaPost.xxx, celCol, 1.34f);
++
++    // Subtle Spider-Verse color grading: cool violet-indigo shadows, warm crisp highlights
++    float shadowWeight    = smoothstep(0.42f, 0.05f, origLuma);
++    float highlightWeight = smoothstep(0.68f, 0.96f, origLuma);
++    celCol = lerp(celCol, celCol * float3(0.86f, 0.84f, 1.12f) + float3(0.012f, 0.006f, 0.028f), shadowWeight * 0.45f);
++    celCol = lerp(celCol, celCol * float3(1.06f, 1.03f, 0.96f) + float3(0.025f, 0.018f, 0.005f), highlightWeight * 0.35f);
++    celCol = saturate(celCol);
++
++    // -------------------------------------------------------------------------
++    // 4. Screen-Space Halftone / Ben-Day Dots (Shadows & Highlights) + Mid-Tone Cross-Hatching
++    // -------------------------------------------------------------------------
++    // Resolution-independent screen pitch (~6.0 px per Ben-Day cell at 1080p)
++    float cellPitch = max(3.5f, vpSize.y / 178.0f);
++    float2 screenPx = pos.xy;
++
++    // 45-degree rotated Ben-Day dot screen for shadow tones
++    const float c45 = 0.70710678f;
++    float2 rot45 = float2(
++        screenPx.x * c45 - screenPx.y * c45,
++        screenPx.x * c45 + screenPx.y * c45
++    ) / cellPitch;
++    float2 cellFrac = frac(rot45) - 0.5f;
++    float dotDist = length(cellFrac);
++
++    // Shadow Ben-Day dots grow as luminance falls below 0.42
++    float shadowAmt = smoothstep(0.42f, 0.06f, origLuma);
++    float shadowDotRadius = shadowAmt * 0.44f;
++    float aaWidth = max(0.06f, 0.75f / cellPitch);
++    float shadowDotMask = 1.0f - smoothstep(shadowDotRadius - aaWidth, shadowDotRadius + aaWidth, dotDist);
++
++    // Apply deep comic-print Ben-Day dots (dark indigo-black ink) in shadows
++    float3 benDayInk = float3(0.04f, 0.025f, 0.08f);
++    celCol = lerp(celCol, benDayInk, shadowDotMask * shadowAmt * 0.62f * gConstants.halftoneStrength);
++
++    // Mid-tone diagonal comic cross-hatching lines (luminance 0.18 .. 0.56)
++    float midBand = smoothstep(0.14f, 0.28f, origLuma) * (1.0f - smoothstep(0.42f, 0.58f, origLuma));
++    float hatchPitch = max(3.2f, vpSize.y / 195.0f);
++
++    // Primary diagonal hatch at -35 deg
++    float hCoord1 = (screenPx.x * 0.81915f + screenPx.y * 0.57358f) / hatchPitch;
++    float hDist1  = abs(frac(hCoord1) - 0.5f);
++    float hatchLine1 = 1.0f - smoothstep(0.07f, 0.15f, hDist1);
++
++    // Secondary cross-hatch at +55 deg in deeper mid-tones
++    float deepMidBand = smoothstep(0.12f, 0.22f, origLuma) * (1.0f - smoothstep(0.28f, 0.40f, origLuma));
++    float hCoord2 = (screenPx.x * 0.57358f - screenPx.y * 0.81915f) / hatchPitch;
++    float hDist2  = abs(frac(hCoord2) - 0.5f);
++    float hatchLine2 = 1.0f - smoothstep(0.06f, 0.14f, hDist2);
++
++    float hatchMask = saturate(hatchLine1 * midBand * 0.36f + hatchLine2 * deepMidBand * 0.28f) * gConstants.halftoneStrength;
++    celCol = lerp(celCol, float3(0.03f, 0.025f, 0.05f), hatchMask);
++
++    // Subtle Spider-Verse highlight Ben-Day pop dots in bright specular regions (15 deg screen)
++    float hiAmt = smoothstep(0.76f, 0.96f, origLuma);
++    float2 rot15 = float2(
++        screenPx.x * 0.96593f - screenPx.y * 0.25882f,
++        screenPx.x * 0.25882f + screenPx.y * 0.96593f
++    ) / (cellPitch * 0.92f);
++    float hiDotDist = length(frac(rot15) - 0.5f);
++    float hiDotMask = 1.0f - smoothstep(hiAmt * 0.26f - aaWidth, hiAmt * 0.26f + aaWidth, hiDotDist);
++    celCol = lerp(celCol, float3(1.0f, 0.97f, 0.90f), hiDotMask * hiAmt * 0.22f * gConstants.halftoneStrength);
++
++    // -------------------------------------------------------------------------
++    // 5. Composite Crisp India Ink Outlines on Top
++    // -------------------------------------------------------------------------
++    float3 inkColor = float3(0.02f, 0.015f, 0.035f);
++    float3 finalRGB = lerp(celCol, inkColor, inkEdge);
++
++    // Preserve original coverage alpha
++    return float4(lerp(srcSample.rgb, finalRGB, saturate(gConstants.intensity)), srcSample.a);
++}
 diff --git a/src/shaders/TextureSampler.hlsli b/src/shaders/TextureSampler.hlsli
 index c2ac03b..51b45c4 100644
 --- a/src/shaders/TextureSampler.hlsli
@@ -5833,7 +6614,7 @@ index c2ac03b..51b45c4 100644
      const uint filter = otherMode.textFilt();
      const uint cycleType = otherMode.cycleType();
 diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
-index 3f33475..cecdec1 100644
+index 3f33475..a1b12e6 100644
 --- a/src/shaders/VideoInterfacePS.hlsl
 +++ b/src/shaders/VideoInterfacePS.hlsl
 @@ -1,5 +1,12 @@
@@ -5850,7 +6631,7 @@ index 3f33475..cecdec1 100644
  //
  
  #include "shared/rt64_video_interface.h"
-@@ -8,17 +15,441 @@
+@@ -8,17 +15,489 @@
  Texture2D<float4> gInput : register(t1);
  SamplerState gSampler : register(s2);
  
@@ -6225,6 +7006,49 @@ index 3f33475..cecdec1 100644
 +    const float e = 0.14f;
 +    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 +}
++
++// Spider-Noir Cinematic 1930s Silver-Halide Black & White Film Filter
++// Combines panchromatic red-weighted monochrome, chiaroscuro S-curve contrast,
++// subtle silver-gelatin split toning, cinema edge vignette, and fine 35mm film grain.
++float3 ApplyNoirFilter(float3 color, float2 uv, float2 lowerRight, float noirTime) {
++    // 1) Panchromatic B&W film response (red-weighted so Spider-Man's suit & warm highlights stand out
++    //    while blue sky drops into moody stormy noir clouds)
++    float panLuma = dot(color, float3(0.32f, 0.54f, 0.14f));
++    float maxC = max(color.r, max(color.g, color.b));
++    float minC = min(color.r, min(color.g, color.b));
++    float chroma = maxC - minC;
++    // Slight tonal separation boost on saturated comic details (red webbing, glowing eyes, fire)
++    float luma = saturate(panLuma + chroma * 0.08f);
++
++    // 2) Chiaroscuro Silver-Halide S-Curve: deep velvety ink shadows + luminous silver highlights
++    //    while retaining crisp readability in dark interiors/sewers
++    float lifted = pow(max(luma, 0.0f), 1.08f);
++    float sCurve = lifted * lifted * (3.0f - 2.0f * lifted);
++    float tone = saturate(lerp(lifted, sCurve, 0.62f));
++    // Crisp specular highlight punch on bright rims, eyes, and reflections
++    tone = saturate(tone * 1.06f - 0.025f);
++
++    // 3) Subtle Silver-Gelatin Split-Toning (cool midnight-slate shadows -> warm ivory-silver highlights)
++    float3 shadowTint    = float3(0.92f, 0.96f, 1.04f);
++    float3 highlightTint = float3(1.03f, 1.01f, 0.97f);
++    float3 noir = tone * lerp(shadowTint, highlightTint, smoothstep(0.22f, 0.85f, tone));
++
++    // 4) Soft 1930s cinema lens vignette around screen edges
++    float2 screenUV = saturate(uv / max(lowerRight, float2(1e-4f, 1e-4f)));
++    float2 centered = (screenUV - 0.5f) * float2(1.15f, 1.0f);
++    float dist = length(centered);
++    float vignette = 1.0f - smoothstep(0.46f, 1.05f, dist) * 0.36f;
++    noir *= vignette;
++
++    // 5) Ultra-fine animated 35mm film grain (strongest in midtones, quiet in pure ink blacks & whites)
++    float2 grainCoord = floor(screenUV * float2(960.0f, 540.0f));
++    float h = frac(sin(dot(grainCoord + float2(noirTime * 17.13f, noirTime * 31.71f), float2(12.9898f, 78.233f))) * 43758.5453f);
++    float grain = (h - 0.5f) * 0.038f;
++    float midtoneMask = smoothstep(0.04f, 0.25f, tone) * (1.0f - smoothstep(0.75f, 0.98f, tone));
++    noir = saturate(noir + grain * midtoneMask);
++
++    return noir;
++}
  
  float4 SampleInput(float2 uv) {
      const float2 LowerRight = gConstants.videoResolution / gConstants.textureResolution;
@@ -6293,12 +7117,17 @@ index 3f33475..cecdec1 100644
 +    float y = Luma(color);
 +    color = saturate(lerp(float3(y, y, y), color, gConstants.saturation));
 +
++    // Optional Spider-Noir Cinematic Black & White Film Filter (live toggleable in Mods tab)
++    if (gConstants.noirFilter != 0u) {
++        color = ApplyNoirFilter(color, uv, LowerRight, gConstants.noirTime);
++    }
++
 +    color *= max(1.0f - outsideBorder.x - outsideBorder.y, 0.0f) * topMask;
 +    return float4(color, 1.0f);
  }
  
  //
-@@ -38,4 +469,4 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
+@@ -38,4 +517,4 @@ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET
  #else
      return SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
  #endif
@@ -6321,11 +7150,39 @@ index 2e62aaf..cf2051e 100644
      };
  #ifdef HLSL_CPU
  };
+diff --git a/src/shared/rt64_spiderverse.h b/src/shared/rt64_spiderverse.h
+new file mode 100644
+index 0000000..c7aaa6c
+--- /dev/null
++++ b/src/shared/rt64_spiderverse.h
+@@ -0,0 +1,22 @@
++//
++// RT64
++//
++
++#pragma once
++
++#include "shared/rt64_hlsl.h"
++
++#ifdef HLSL_CPU
++namespace interop {
++#endif
++    struct SpiderVerseCB {
++        float2 viewportSize;
++        float2 textureSize;
++        float intensity;
++        float chromaticStrength;
++        float outlineStrength;
++        float halftoneStrength;
++    };
++#ifdef HLSL_CPU
++};
++#endif
 diff --git a/src/shared/rt64_video_interface.h b/src/shared/rt64_video_interface.h
-index b51cf09..d9e52d0 100644
+index b51cf09..4299d20 100644
 --- a/src/shared/rt64_video_interface.h
 +++ b/src/shared/rt64_video_interface.h
-@@ -13,7 +13,18 @@ namespace interop {
+@@ -13,7 +13,20 @@ namespace interop {
          float2 videoResolution;
          float2 textureResolution;
          float gamma;
@@ -6340,6 +7197,8 @@ index b51cf09..d9e52d0 100644
 +        float rayTracing;       // 0.0=Off, 0.0..1.0=Screen-Space Ray-Traced Reflections & Multi-Bounce RTGI
 +        uint lightingMood;      // 0=NYC Sunset, 1=Midnight Venom, 2=Crisp Noon, 3=Cyber Neon
 +        float dynamicLighting;  // 0.0=Off, 0.0..1.0=Overall Atmospheric Lighting Mood Strength
++        uint noirFilter;        // 0=Off, 1=Spider-Noir Cinematic Black & White Film Filter
++        float noirTime;         // Animated frame phase for subtle 35mm film grain
      };
  #ifdef HLSL_CPU
  };

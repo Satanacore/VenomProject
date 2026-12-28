@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v1.1.0)
+VenomProject - Spider-Man (2000) HD Recomp (v2.0.0)
 =====================================================
 
 REQUIREMENTS
@@ -30,8 +30,38 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a fan recompilation (v1.1.0). Keep backups of your saves.
-- What's new in v1.1.0:
+- This is a fan recompilation (v2.0.0). Keep backups of your saves.
+- What's new in v2.0.0:
+  * "Into the Spider-Verse" 3D Comic-Book Visual Filter (Windows & Linux):
+    - New toggle in both SpideyLauncher and the in-game [F2] Mods tab (OFF by
+      default, live toggleable without restarting) powered by a dedicated RT64
+      3D post-processing shader pass (DXIL + SPIR-V, MSAA-aware).
+    - Depth + Luminance Sobel India Ink Outlines around Spider-Man, enemies,
+      and NYC geometry, 5-band cel-shaded color posterization with boosted
+      comic vibrancy, resolution-independent rotated Ben-Day halftone dots in
+      shadows, diagonal cross-hatching lines in mid-tones, and subtle edge
+      red/cyan comic print chromatic aberration.
+    - True UI & Subtitle Exclusion: Runs right after 3D perspective geometry
+      and before 2D HUD (Spidey Compass, health/web bars, pause menus, N64
+      fonts) and ImGui overlays ([F2] menu & subtitles) so all text stays
+      razor-sharp.
+  * Optional 12 FPS ("On Twos") Stepped Character Animation:
+    - Secondary toggle (spiderverse_choppy_anim, OFF by default) in both the
+      Launcher and [F2] Mods tab that quantizes 3D character skeletal animation
+      to 12 FPS while keeping the camera, static NYC rooftops, and 2D HUD
+      gliding at full interpolated high FPS (60-240 Hz).
+  * Spider-Noir Cinematic Black & White Film Filter (Windows & Linux):
+    - New toggle in both SpideyLauncher and the in-game [F2] Mods tab (OFF by
+      default, live toggleable) transforming all in-game textures, 3D lighting,
+      and cutscenes into a 1930s silver-halide film noir look with panchromatic
+      monochrome grading, deep chiaroscuro shadows, silver highlights, soft
+      cinema vignette, and subtle 35mm film grain.
+  * Includes all v1.1.0 & v1.0.0 features: Black Suit Venom live palette mod,
+    verbatim in-game subtitles with speaker badges & multi-cue sync, F11 legal
+    screen freeze fix, optional auto-update banner with Later button, 180+ FPS
+    interpolation, 16:9 frustum culling & live Draw Distance/Fog scaling,
+    Spidey Compass fix, background Alt+Tab input blocking, and Studio DSP audio.
+- Previous v1.1.0 highlights:
   * New "Mods" Tab in SpideyLauncher & In-Game [F2] Menu (Windows & Linux):
     - Added a dedicated Mods tab to both SpideyLauncher (with live palette
       swatch preview & Venom portrait) and the in-game [F2] overlay, fully

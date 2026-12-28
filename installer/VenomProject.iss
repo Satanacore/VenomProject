@@ -1,9 +1,9 @@
 ; VenomProject - Spider-Man (2000) HD Recomp
-; Inno Setup 6 script. Builds ..\dist\VenomProject_Setup_v1.1.0.exe
+; Inno Setup 6 script. Builds ..\dist\VenomProject_Setup_v2.0.0.exe
 ; Run from this folder:  ISCC.exe VenomProject.iss
 
 #define MyAppName "VenomProject - Spider-Man (2000) HD Recomp"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "VenomProject"
 #define MyAppURL "https://github.com/Satanacore/VenomProject"
 #define MyAppExeName "SpideyLauncher.exe"

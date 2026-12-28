@@ -49,8 +49,11 @@ struct SpideySettings {
     bool  audio_muted = false;
 
     // Mods (live toggleable in-game [F2] & Launcher, synced via spidey_settings.json)
-    bool  black_venom = false;       // false = Classic N64 Dark Blue Venom, true = Comic-Accurate Black Venom
-    bool  subtitles_enabled = true;  // true = Show in-game dialogue subtitles with speaker name badge
+    bool  black_venom = false;            // false = Classic N64 Dark Blue Venom, true = Comic-Accurate Black Venom
+    bool  subtitles_enabled = true;       // true = Show in-game dialogue subtitles with speaker name badge
+    bool  noir_filter = false;            // true = Spider-Noir cinematic black & white film filter on all in-game visuals
+    bool  spiderverse_filter = false;     // true = Into the Spider-Verse 3D comic-book cel/halftone/ink filter (HUD excluded)
+    bool  spiderverse_choppy_anim = false;// true = Optional 12 FPS ("on twos") stepped character animation with smooth camera
 
     // Controller Remapping & Preferences
     SpideyControllerConfig controller;
