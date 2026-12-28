@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v1.0.0)
+## Download & Install (v1.1.0)
 
 Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
@@ -27,20 +27,22 @@ Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v1.0.0
+### What's New in v1.1.0
 
-* **Silky-Smooth High-FPS Interpolation & Zero Vanishing Flashes:**
-  * Fixed full-level and "New York" sign vanishing flashes in RT64's view-projection decomposition and rigid-body interpolation during fast turns and opening cutscenes.
-  * Unlocked smooth high-refresh-rate interpolation across opening cutscenes and gameplay with zero 30 Hz building hitching.
-* **True 16:9 Widescreen Frustum Culling & Draw Distance / Fog Scaling:**
-  * Widened both the 3D frustum plane culler and the 2D XZ convex-hull world chunk culler so far-edge rooftops and neighboring buildings never pop in/out in 16:9 widescreen.
-  * Added live Draw Distance & Fog scaling (`1.0×`–`2.5×`) synced between `SpideyLauncher` and the `[F2]` in-game menu, and removed the distorted FOV override.
-* **Black Cat Cutscene Crash & Spidey Compass Arrow Fixes:**
-  * Fixed the tip-item / Black Cat cutscene crash (`0xC0000005` in RT64's transform/buffer uploader).
-  * Fixed the Spidey Compass directional arrow intermittently rendering blank by clearing inherited backface-culling / alpha-compare / prim-depth / cycle-type state, clamping its ortho depth to `z = 0`, and assigning a dedicated stable RT64 transform ID.
-* **Background / Alt+Tab Input Protection (Windows & Linux):**
-  * Keyboard, gamepad, Back+Start chord, hotkeys, and rumble are now completely ignored whenever the game window loses focus (Alt+Tab, minimized, or typing in another app in windowed mode), preventing accidental menu actions or save overwrites.
-* **Includes All Previous Releases:** Built-in one-click SHA-256-verified auto-updater in `SpideyLauncher`, Controller Pak auto-load for instant **CONTINUE**, FPS-decoupled WASAPI / SDL2 audio, and instant `Alt+F4` exit.
+* **New `Mods` Tab in `SpideyLauncher` & In-Game `[F2]` Menu (Windows & Linux):**
+  * Added a dedicated **Mods** tab to both `SpideyLauncher` and the in-game `[F2]` overlay, kept live-synchronized via `spidey_settings.json` with mouse, keyboard, and gamepad navigation.
+* **`Black Suit Venom` Mod — Restore Venom's Vibrant Black:**
+  * Toggleable mod (OFF by default) lets players switch live between classic N64 dark blue Venom and comic-accurate glossy obsidian black Venom with cool blue-slate muscular highlights while preserving his stark white spider emblem, eyes, teeth, and mouth.
+  * Updates Venom's gameplay model (`venom.psx`), cutscene model (`venom2.psx`), and boss HUD portraits instantly mid-game or mid-cutscene with zero reload required.
+* **In-Game Subtitles with Speaker Name Labels & Multi-Cue Sync:**
+  * Full verbatim closed captions for all **486 spoken N64 voice lines** (506 timed cues) across gameplay quips, Black Cat tips, boss banter, and comic-book cutscenes, mapped through N64 `libmus`'s exact BFX wave-remap table and hooked directly to `MusHandleStop` so skipped cutscenes clear immediately.
+  * Long monologues and multi-speaker scenes (Stan Lee's opening narration, Lizard's sewer directions, and Mary Jane / Spider-Man / Venom) advance in real time with color-coded **Speaker Name Badges** (`SPIDER-MAN`, `STAN LEE`, `VENOM`, `BLACK CAT`, `DOC OCK`, `SCORPION`, `RHINO`, `MYSTERIO`, `CARNAGE`, `MONSTER-OCK`, `J. JONAH JAMESON`, `MARY JANE`, `LIZARD`, `HUMAN TORCH`, `POLICE`, `THUG`, `HOSTAGE`, and `ANNOUNCER`).
+  * Enabled by default and toggleable ON/OFF anytime from both **SpideyLauncher → Mods** and the in-game **`[F2]` → Mods** tab.
+* **Fixed F11 Fullscreen Freeze on the Startup Legal Screen:**
+  * Resolved a D3D12 auto-reset fence deadlock inside RT64's FSR 4.1.2 upscaler when toggling Fullscreen (`F11` / `Alt+Enter`) from windowed mode on the legal screen or enlarging the window.
+* **Fully Automatic Launcher Update Checking:**
+  * `SpideyLauncher` now automatically searches GitHub Releases on launch, periodically in the background, and after exiting a game session — no manual "Check for Updates" button required.
+* **Includes All v1.0.0 Fixes & Features:** Silky-smooth 180+ FPS interpolation with zero vanishing flashes, 16:9 far-edge frustum culling & live Draw Distance / Fog scaling (`1.0×`–`2.5×`), Black Cat cutscene crash fix, Spidey Compass arrow fix, background / Alt+Tab input protection, built-in SHA-256 auto-updater, Controller Pak auto-load, and FPS-decoupled WASAPI / SDL2 audio.
 
 Requirements: Windows 10/11 x64 and a Vulkan- or Direct3D 12-capable GPU. All required runtime DLLs are bundled in the installer.
 

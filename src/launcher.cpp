@@ -107,6 +107,12 @@ struct GameSettings {
     bool  overscan_mask        = true;
     float top_overscan_crop    = 0.014f;
 
+    float master_volume        = 1.0f;
+    bool  audio_muted          = false;
+
+    bool  black_venom          = false;
+    bool  subtitles_enabled    = true;
+
     SpideyControllerConfig controller;
 
     GameSettings() {
@@ -129,8 +135,9 @@ enum NavTab : int {
     TAB_HOME = 0,
     TAB_GRAPHICS = 1,
     TAB_CONTROLLER = 2,
-    TAB_ROM = 3,
-    TAB_HOTKEYS = 4
+    TAB_MODS = 3,
+    TAB_ROM = 4,
+    TAB_HOTKEYS = 5
 };
 
 static GameSettings g_gs;
@@ -379,6 +386,10 @@ static bool load_game_settings() {
         g_gs.lighting_mood        = std::clamp(j.value("lighting_mood", g_gs.lighting_mood), 0, 4);
         g_gs.time_of_day_enabled  = j.value("time_of_day_enabled", g_gs.time_of_day_enabled);
         g_gs.time_of_day_mode     = std::clamp(j.value("time_of_day_mode", g_gs.time_of_day_mode), 0, 4);
+        g_gs.master_volume        = std::clamp(j.value("master_volume", g_gs.master_volume), 0.0f, 1.0f);
+        g_gs.audio_muted          = j.value("audio_muted", g_gs.audio_muted);
+        g_gs.black_venom          = j.value("black_venom", g_gs.black_venom);
+        g_gs.subtitles_enabled    = j.value("subtitles_enabled", g_gs.subtitles_enabled);
 
         if (j.contains("controller") && j["controller"].is_object()) {
             const auto& jc = j["controller"];
@@ -438,6 +449,10 @@ static bool save_game_settings(const char* toast = nullptr) {
     j["lighting_mood"]        = g_gs.lighting_mood;
     j["time_of_day_enabled"]  = g_gs.time_of_day_enabled;
     j["time_of_day_mode"]     = g_gs.time_of_day_mode;
+    j["master_volume"]        = g_gs.master_volume;
+    j["audio_muted"]          = g_gs.audio_muted;
+    j["black_venom"]          = g_gs.black_venom;
+    j["subtitles_enabled"]    = g_gs.subtitles_enabled;
 
     nlohmann::json jc;
     jc["left_deadzone"]         = g_gs.controller.left_deadzone;
@@ -1723,26 +1738,14 @@ static void draw_page_hotkeys() {
     ImGui::Spacing();
     {
         SpideyUpdateSnapshot us = spidey_updater_get_snapshot();
-        bool busy_upd = (us.state == SpideyUpdateState::Checking || us.state == SpideyUpdateState::Downloading ||
-                         us.state == SpideyUpdateState::Verifying || us.state == SpideyUpdateState::Installing);
-        ImGui::BeginDisabled(busy_upd);
-        if (ImGui::Button("CHECK FOR UPDATES", ImVec2(190.0f, 28.0f))) {
-            g_update_manual_check = true;
-            g_update_banner_dismissed = false;
-            spidey_updater_check_async();
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine(0.0f, 14.0f);
-        if (ImGui::Checkbox("Check on Startup", &g_bcfg.auto_check_updates)) {
-            save_build_cfg();
-        }
-        ImGui::SameLine(0.0f, 18.0f);
+        draw_badge("AUTO-UPDATE", ImVec4(0.10f, 0.48f, 0.28f, 1.0f), ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+        ImGui::SameLine(0.0f, 12.0f);
         ImVec4 st_col = ImVec4(0.62f, 0.78f, 0.96f, 1.0f);
         if (us.state == SpideyUpdateState::UpdateAvailable) st_col = ImVec4(1.0f, 0.88f, 0.30f, 1.0f);
         else if (us.state == SpideyUpdateState::UpToDate)   st_col = ImVec4(0.38f, 0.92f, 0.56f, 1.0f);
         else if (us.state == SpideyUpdateState::Error)      st_col = ImVec4(1.0f, 0.45f, 0.45f, 1.0f);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(st_col, "%s", us.status_text.c_str());
+        ImGui::TextColored(st_col, "%s  (checks GitHub automatically)", us.status_text.c_str());
         if (us.state == SpideyUpdateState::UpdateAvailable && g_update_banner_dismissed) {
             ImGui::SameLine(0.0f, 10.0f);
             if (ImGui::SmallButton("SHOW UPDATE BANNER")) {
@@ -1750,6 +1753,188 @@ static void draw_page_hotkeys() {
             }
         }
     }
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
+static void draw_page_mods() {
+    float avail_w = ImGui::GetContentRegionAvail().x;
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.90f, 0.36f, 1.0f), "MODS  |  CHARACTER & VISUAL ENHANCEMENTS");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::TextColored(ImVec4(0.76f, 0.85f, 0.96f, 0.95f),
+        "Toggle built-in gameplay & visual mods here or live in-game via the [F2] Mods tab (synced automatically).");
+    ImGui::Spacing();
+
+    const float card_h = 228.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("CardModBlackVenom", ImVec2(avail_w, card_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImU32 accent = g_gs.black_venom ? IM_COL32(95, 225, 145, 235) : IM_COL32(72, 138, 255, 220);
+        ImU32 bd_c   = g_gs.black_venom ? IM_COL32(110, 235, 165, 215) : IM_COL32(130, 165, 235, 185);
+        draw_spidey_studio_panel(ImGui::GetWindowDrawList(), g_assets, c0, ImVec2(c0.x + avail_w, c0.y + card_h),
+            IM_COL32(10, 15, 30, 224), IM_COL32(6, 9, 20, 240), bd_c, 1.05f, accent);
+
+        // Left visual portrait & palette swatch preview
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 box0(c0.x + 18.0f, c0.y + 20.0f);
+        ImVec2 box1(box0.x + 124.0f, box0.y + 186.0f);
+        dl->AddRectFilled(box0, box1, IM_COL32(8, 10, 18, 235), 8.0f);
+        dl->AddRect(box0, box1, g_gs.black_venom ? IM_COL32(110, 235, 165, 180) : IM_COL32(80, 145, 255, 180), 8.0f, 0, 1.5f);
+
+        if (g_assets.venomhbar.valid()) {
+            dl->AddImage(g_assets.venomhbar.id(),
+                ImVec2(box0.x + 18.0f, box0.y + 12.0f),
+                ImVec2(box1.x - 18.0f, box0.y + 102.0f));
+        }
+
+        // Swatch strip showing active suit palette (Comic Black vs Classic N64 Blue)
+        const ImU32 sw_black[4] = { IM_COL32(4, 6, 12, 255), IM_COL32(16, 24, 34, 255), IM_COL32(52, 80, 108, 255), IM_COL32(236, 242, 248, 255) };
+        const ImU32 sw_blue[4]  = { IM_COL32(0, 8, 41, 255), IM_COL32(0, 24, 98, 255),  IM_COL32(0, 65, 164, 255),  IM_COL32(156, 189, 205, 255) };
+        const ImU32* sw = g_gs.black_venom ? sw_black : sw_blue;
+        float sw_w = 22.0f;
+        for (int i = 0; i < 4; ++i) {
+            ImVec2 s0(box0.x + 13.0f + i * (sw_w + 4.0f), box0.y + 116.0f);
+            ImVec2 s1(s0.x + sw_w, s0.y + 22.0f);
+            dl->AddRectFilled(s0, s1, sw[i], 3.0f);
+            dl->AddRect(s0, s1, IM_COL32(210, 225, 255, 140), 3.0f, 0, 1.0f);
+        }
+        ImFont* mf = g_font_mono ? g_font_mono : g_font_body;
+        const char* mode_lbl = g_gs.black_venom ? "COMIC BLACK" : "N64 BLUE";
+        ImVec2 msz = mf->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, mode_lbl);
+        dl->AddText(mf, 11.0f,
+            ImVec2(box0.x + ((box1.x - box0.x) - msz.x) * 0.5f, box0.y + 152.0f),
+            g_gs.black_venom ? IM_COL32(120, 245, 165, 255) : IM_COL32(120, 185, 255, 255),
+            mode_lbl);
+    }
+
+    ImGui::SetCursorPos(ImVec2(160.0f, 18.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.38f, 1.0f), "RESTORE VENOM'S VIBRANT BLACK");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    if (g_gs.black_venom) {
+        draw_badge("ACTIVE", ImVec4(0.14f, 0.58f, 0.30f, 1.0f), ImVec4(0.95f, 1.0f, 0.96f, 1.0f));
+    } else {
+        draw_badge("VANILLA N64", ImVec4(0.14f, 0.30f, 0.64f, 1.0f), ImVec4(0.88f, 0.95f, 1.0f, 1.0f));
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox("Black Suit Venom", &g_gs.black_venom)) {
+        save_game_settings(g_gs.black_venom
+            ? "Black Suit Venom ENABLED (Comic-Accurate Black)"
+            : "Black Suit Venom DISABLED (Classic N64 Blue)");
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Changes Venom's suit color from classic N64 blue to comic-accurate black.");
+    }
+
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 22.0f);
+    ImGui::TextColored(ImVec4(0.86f, 0.91f, 0.98f, 0.96f),
+        "Changes Venom's suit color from classic N64 blue to comic-accurate black.");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.90f, 0.92f),
+        "Transforms Venom's gameplay model, cutscene model, and boss HUD portraits into rich obsidian comic black "
+        "with subtle cool blue-slate muscular highlights while keeping his white spider emblem, eyes, teeth, and mouth crisp. "
+        "Can also be toggled live mid-game or mid-cutscene from the [F2] -> Mods tab.");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+    ImGui::Spacing();
+
+    // Card 2: In-Game Subtitles with Speaker Name Labels
+    const float sub_card_h = 200.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("SubtitlesModCard", ImVec2(avail_w, sub_card_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImVec2 c1(c0.x + avail_w, c0.y + sub_card_h);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        draw_spidey_studio_panel(dl, g_assets, c0, c1,
+            IM_COL32(13, 20, 38, 224), IM_COL32(7, 11, 22, 236),
+            g_gs.subtitles_enabled ? IM_COL32(95, 225, 165, 215) : IM_COL32(110, 130, 175, 165),
+            1.0f,
+            g_gs.subtitles_enabled ? IM_COL32(70, 225, 155, 240) : IM_COL32(120, 135, 170, 190));
+
+        // Left: Live Mini Subtitle Overlay Preview Box
+        ImVec2 pv0(c0.x + 18.0f, c0.y + 20.0f);
+        ImVec2 pv1(c0.x + 144.0f, c0.y + 168.0f);
+        dl->AddRectFilledMultiColor(pv0, pv1,
+            IM_COL32(18, 28, 52, 245), IM_COL32(18, 28, 52, 245),
+            IM_COL32(8, 12, 24, 252),  IM_COL32(8, 12, 24, 252));
+        dl->AddRect(pv0, pv1,
+            g_gs.subtitles_enabled ? IM_COL32(95, 225, 165, 215) : IM_COL32(110, 130, 170, 140),
+            6.0f, 0, 1.4f);
+
+        if (g_gs.subtitles_enabled) {
+            // Mini subtitle pill inside preview
+            ImVec2 sb0(pv0.x + 8.0f, pv0.y + 52.0f);
+            ImVec2 sb1(pv1.x - 8.0f, pv1.y - 34.0f);
+            dl->AddRectFilled(sb0, sb1, IM_COL32(6, 10, 18, 235), 4.0f);
+            dl->AddRect(sb0, sb1, IM_COL32(255, 82, 96, 185), 4.0f, 0, 1.0f);
+            dl->AddRectFilled(ImVec2(sb0.x + 2.0f, sb0.y + 3.0f), ImVec2(sb0.x + 5.0f, sb1.y - 3.0f), IM_COL32(255, 82, 96, 245), 1.5f);
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 9.5f, ImVec2(sb0.x + 10.0f, sb0.y + 5.0f),
+                IM_COL32(255, 96, 108, 255), "SPIDER-MAN");
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 9.5f, ImVec2(sb0.x + 10.0f, sb0.y + 20.0f),
+                IM_COL32(244, 248, 255, 255), "\"Pizza time?\"");
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 9.5f, ImVec2(sb0.x + 10.0f, sb0.y + 34.0f),
+                IM_COL32(190, 215, 245, 220), "Live Captions");
+        } else {
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 22.0f, pv0.y + 62.0f),
+                IM_COL32(145, 160, 190, 190), "CAPTIONS");
+            dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 11.0f, ImVec2(pv0.x + 30.0f, pv0.y + 78.0f),
+                IM_COL32(145, 160, 190, 190), "HIDDEN");
+        }
+
+        const char* sub_lbl = g_gs.subtitles_enabled ? "SUBTITLES ON" : "SUBTITLES OFF";
+        ImVec2 sls = ImGui::CalcTextSize(sub_lbl);
+        dl->AddText(g_font_body ? g_font_body : ImGui::GetFont(), 10.5f,
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - sls.x * 0.85f) * 0.5f, pv1.y - 18.0f),
+            g_gs.subtitles_enabled ? IM_COL32(120, 245, 175, 240) : IM_COL32(165, 180, 210, 220),
+            sub_lbl);
+    }
+
+    ImGui::SetCursorPos(ImVec2(160.0f, 18.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(0.55f, 0.92f, 1.0f, 1.0f), "IN-GAME SUBTITLES & SPEAKER LABELS");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    if (g_gs.subtitles_enabled) {
+        draw_badge("ACTIVE", ImVec4(0.14f, 0.58f, 0.30f, 1.0f), ImVec4(0.95f, 1.0f, 0.96f, 1.0f));
+    } else {
+        draw_badge("DISABLED", ImVec4(0.28f, 0.32f, 0.42f, 1.0f), ImVec4(0.84f, 0.88f, 0.95f, 1.0f));
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Checkbox("In-Game Subtitles", &g_gs.subtitles_enabled)) {
+        save_game_settings(g_gs.subtitles_enabled
+            ? "In-Game Subtitles ENABLED (With Speaker Labels)"
+            : "In-Game Subtitles DISABLED");
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Shows live dialogue captions with color-coded speaker name labels during gameplay and cutscenes.");
+    }
+
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 22.0f);
+    ImGui::TextColored(ImVec4(0.86f, 0.91f, 0.98f, 0.96f),
+        "Displays live closed captions with a color-coded speaker label whenever any character speaks.");
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.90f, 0.92f),
+        "Covers gameplay quips, Black Cat tips, boss banter, and comic-book cutscenes with distinct speaker badges "
+        "(Spider-Man, Stan Lee, Venom, Black Cat, Doc Ock, Scorpion, Rhino, Mysterio, Carnage, and more). "
+        "Toggle ON/OFF live anytime from the [F2] -> Mods tab.");
+    ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
@@ -1955,16 +2140,11 @@ static void draw_update_banner(const SpideyUpdateSnapshot& upd, float elapsed, b
         ImGui::TextColored(ImVec4(0.78f, 0.96f, 0.84f, 1.0f),
             "Your launcher and game version are current  (v%s)", upd.current_version.c_str());
 
-        const float chk_w = 196.0f;
-        ImGui::SetCursorPos(ImVec2(std::max(16.0f, avail_w - 16.0f - chk_w), 9.0f));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.19f, 0.34f, 0.96f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.19f, 0.28f, 0.48f, 1.0f));
-        if (ImGui::Button("CHECK FOR UPDATES", ImVec2(chk_w, 26.0f))) {
-            g_update_manual_check = true;
-            g_update_banner_dismissed = false;
-            spidey_updater_check_async();
-        }
-        ImGui::PopStyleColor(2);
+        const char* auto_lbl = "AUTO-UPDATE ACTIVE";
+        ImFont* af = g_font_mono ? g_font_mono : g_font_body;
+        ImVec2 asz = af->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, auto_lbl);
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, avail_w - 16.0f - asz.x), 15.0f));
+        ImGui::TextColored(ImVec4(0.56f, 0.78f, 0.96f, 0.85f), "%s", auto_lbl);
     }
 
     ImGui::EndChild();
@@ -2046,7 +2226,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     const char* test_update_ver = nullptr;
     if (lpCmdLine) {
         const char* p = std::strstr(lpCmdLine, "--page=");
-        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 4);
+        if (p) g_active_tab = std::clamp(std::atoi(p + 7), 0, 5);
         if (std::strstr(lpCmdLine, "--test-update-autodl")) {
             test_update_ver = "0.0.1";
             g_test_update_dryrun = true;
@@ -2075,9 +2255,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     load_game_settings();
     refresh_environment_status();
     spidey_updater_init(test_update_ver);
-    if (g_bcfg.auto_check_updates || test_update_ver != nullptr) {
-        spidey_updater_check_async();
-    }
+    // Always automatically check GitHub Releases on launcher startup (no manual button press required).
+    spidey_updater_check_async();
 
     SDL_Window* win = SDL_CreateWindow(
         "Spider-Man (2000) HD  |  Recompiled Studio Launcher",
@@ -2144,12 +2323,65 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
 
     Uint64 start_ticks = SDL_GetPerformanceCounter();
     Uint64 freq = SDL_GetPerformanceFrequency();
+    fs::file_time_type last_settings_mtime{};
+    bool has_settings_mtime = false;
+    {
+        std::error_code ec;
+        if (fs::exists(kSettingsPath, ec)) {
+            last_settings_mtime = fs::last_write_time(kSettingsPath, ec);
+            has_settings_mtime = !ec;
+        }
+    }
+    float settings_poll_accum = 0.0f;
+    float update_poll_accum = 0.0f;
+    bool  prev_game_running = false;
 
     while (s_launcher_running) {
         spidey_input_poll();
         if (spidey_input_consume_remap_completed()) {
             g_gs.controller = spidey_input_get_config();
             save_game_settings("Controller binding updated & saved!");
+            std::error_code ec;
+            last_settings_mtime = fs::last_write_time(kSettingsPath, ec);
+            has_settings_mtime = !ec;
+        }
+        // Enable controller navigation when not capturing a remap button
+        if (spidey_input_is_remapping(nullptr, nullptr)) {
+            io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        } else {
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        }
+
+        // Periodic automatic background update check (every 5 minutes when current, every 45s after offline error,
+        // and immediately when returning to the launcher after closing the game).
+        const bool cur_game_running = is_game_running();
+        update_poll_accum += io.DeltaTime;
+        {
+            SpideyUpdateSnapshot us_bg = spidey_updater_get_snapshot();
+            const bool returned_from_game = (prev_game_running && !cur_game_running);
+            const float retry_interval = (us_bg.state == SpideyUpdateState::Error) ? 45.0f : 300.0f;
+            if (!cur_game_running &&
+                (us_bg.state == SpideyUpdateState::Idle || us_bg.state == SpideyUpdateState::UpToDate || us_bg.state == SpideyUpdateState::Error) &&
+                (returned_from_game || update_poll_accum >= retry_interval)) {
+                update_poll_accum = 0.0f;
+                spidey_updater_check_async();
+            }
+        }
+        prev_game_running = cur_game_running;
+
+        // Keep launcher synchronized live if settings are toggled in-game via [F2]
+        settings_poll_accum += io.DeltaTime;
+        if (settings_poll_accum >= 0.5f) {
+            settings_poll_accum = 0.0f;
+            std::error_code ec;
+            if (fs::exists(kSettingsPath, ec)) {
+                auto cur_mt = fs::last_write_time(kSettingsPath, ec);
+                if (!ec && (!has_settings_mtime || cur_mt != last_settings_mtime)) {
+                    last_settings_mtime = cur_mt;
+                    has_settings_mtime = true;
+                    load_game_settings();
+                }
+            }
         }
         SpideyControllerStatus pad_st = spidey_input_get_status();
 
@@ -2216,6 +2448,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             { TAB_HOME,       "HOME & PLAY",       "PROFILES & STATUS",  &g_assets.spideyhbar },
             { TAB_GRAPHICS,   "FSR 4.1.2 + 16X",   "UPSCALER & RTGI",    &g_assets.icon_2099 },
             { TAB_CONTROLLER, "CONTROLS",          "LIVE TEST & REMAP",  &g_assets.abutton },
+            { TAB_MODS,       "MODS",              "VENOM & EXTRAS",     &g_assets.venomhbar },
             { TAB_ROM,        "ROM SETUP",         "SELECT YOUR ROM",    &g_assets.icon_armor },
             { TAB_HOTKEYS,    "HOTKEYS & BG",      "PATHS & VENOM BG",   &g_assets.webcart }
         };
@@ -2295,6 +2528,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
             case TAB_HOME:       draw_page_home(elapsed, pad_st); break;
             case TAB_GRAPHICS:   draw_page_graphics(); break;
             case TAB_CONTROLLER: draw_page_controller(pad_st); break;
+            case TAB_MODS:       draw_page_mods(); break;
             case TAB_ROM:        draw_page_rom_setup(); break;
             case TAB_HOTKEYS:    draw_page_hotkeys(); break;
         }

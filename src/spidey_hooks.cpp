@@ -6,6 +6,7 @@
 #include "spidey_input.h"
 #include "spidey_mempak.h"
 #include "spidey_menu.h"
+#include "spidey_subtitles.h"
 #include "spidey_bug_logger.h"
 #include "spidey_paths.h"
 #include <algorithm>
@@ -147,6 +148,8 @@ extern "C" void spidey_ensure_wads_loaded(uint8_t* rdram, recomp_context* ctx) {
     if (tex_cnt == 0x106u) { spidey_diag_log("[ENSURE] TexWAD table cached at 0x803C0000 (262 entries)\n"); }
     spidey_dump_wad_state(rdram, "ensure_exit");
 }
+extern "C" void spidey_sync_venom_palettes(uint8_t* rdram);
+
 extern "C" void spidey_hook_tex_load(uint8_t* rdram, recomp_context* ctx) {
     uint32_t tid = (uint32_t)ctx->r5; static int all_tid_c = 0; if (++all_tid_c <= 25) spidey_log_hex("REQ_TID", tid);
     static int diag_c = 0; if (++diag_c <= 80) { spidey_diag_log("[TEX_ENTER] #%d tid=%u\n", diag_c, tid); if (diag_c <= 12) spidey_dump_wad_state(rdram, "tex_enter"); }
@@ -322,6 +325,7 @@ extern "C" void spidey_hook_tex_load(uint8_t* rdram, recomp_context* ctx) {
     } else {
         static int hit_cnt = 0;
         if (++hit_cnt <= 5) spidey_log_hex("TEX_NATIVE_LOADED_TID", tid);
+        spidey_sync_venom_palettes(rdram);
     }
 }
 
@@ -427,6 +431,7 @@ extern "C" void spidey_hook_level_lookup(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx) {
     // Runs right before native FUN_80023ae0 (CGame::Update). MUST preserve ctx->r4 ($a0 = CGame* this).
     int64_t saved_r4 = ctx->r4;
+    spidey_sync_venom_palettes(rdram);
     static int s_upd_log = 0;
     if (++s_upd_log <= 5) {
         spidey_diag_log("[CGAME_UPD #%d] a0=%08X CurID=%d NextID=%d Scr=%08X\n",
@@ -459,6 +464,8 @@ extern "C" void spidey_hook_cgame_update(uint8_t* rdram, recomp_context* ctx) {
     static int s_exp_frames = 0;
     uint32_t cur_id = (uint32_t)MEM_W(0x3270, S32(0x800E << 16));
     spidey_tod_update(cur_id);
+    const bool game_paused = (MEM_W(0x59B4, S32(0x800F << 16)) != 0);
+    spidey_subtitles_set_paused(game_paused);
     // Native 30Hz simulation pacing is already enforced above (dt=1/30s) and via VBlank;
     // never toggle RT64's live frame-gen/presentation mode mid-frame from the N64 CPU thread
     // (which caused 29 FPS / 50ms opening-cutscene hitches and a BufferUploader memcpy crash on Black Cat's cutscene).
@@ -799,6 +806,198 @@ extern "C" void spidey_hook_compass_arrow_mtx(uint8_t* rdram, recomp_context* ct
         MEM_W(0x44, sp) = static_cast<int32_t>(f32_to_bits(safe_ty));
         MEM_W(0x48, sp) = 0;
         MEM_W(0x4C, sp) = one_bits;
+    }
+}
+
+// ============================================================================
+// Live "Black Suit Venom" CI4 TLUT Palette Mod (Gameplay, Cutscenes & Boss HUD)
+// ============================================================================
+// Both Venom's gameplay model (venom.psx / WAD2[0x10A]) and cutscene model
+// (venom2.psx / WAD2[0x10B]) exclusively use CI4 16-color RGBA5551 palettes for
+// textures 2490..2500 (zero other models share them), plus Venom's HUD portraits
+// (24=venomhbar, 272=venom_chase, 273=venom_wounded). Snapshotting vanilla TLUTs
+// in RDRAM allows instant, non-destructive live toggling from [F2] -> Mods.
+namespace {
+
+struct VenomPalSlot {
+    uint32_t tid;
+    uint32_t tex_hdr;
+    uint32_t pal_ptr;
+    uint16_t vanilla[16];
+    uint16_t black[16];
+    bool     has_snapshot;
+    bool     applied_black;
+};
+
+static VenomPalSlot s_venom_pal_slots[] = {
+    { 2490u, 0, 0, {}, {}, false, false }, // Venom abs / torso
+    { 2491u, 0, 0, {}, {}, false, false }, // Venom shoulders / back
+    { 2492u, 0, 0, {}, {}, false, false }, // Venom forearms / legs
+    { 2493u, 0, 0, {}, {}, false, false }, // Venom biceps
+    { 2494u, 0, 0, {}, {}, false, false }, // Venom thighs / calves
+    { 2495u, 0, 0, {}, {}, false, false }, // Venom feet / claws
+    { 2496u, 0, 0, {}, {}, false, false }, // Venom chest + white spider emblem
+    { 2497u, 0, 0, {}, {}, false, false }, // Venom back + white spider emblem
+    { 2498u, 0, 0, {}, {}, false, false }, // Venom upper back / traps / neck
+    { 2499u, 0, 0, {}, {}, false, false }, // Venom hand + white web-shooter patch
+    { 2500u, 0, 0, {}, {}, false, false }, // Venom face (blue skin, white eyes/teeth, pink gums)
+    {   24u, 0, 0, {}, {}, false, false }, // HUD: venomhbar
+    {  272u, 0, 0, {}, {}, false, false }, // HUD: venom_chase
+    {  273u, 0, 0, {}, {}, false, false }, // HUD: venom_wounded
+};
+
+static inline uint16_t pack_rgba5551(float r, float g, float b, uint16_t a_bit) {
+    int r5 = std::clamp(static_cast<int>(std::lround(r * (31.0f / 255.0f))), 0, 31);
+    int g5 = std::clamp(static_cast<int>(std::lround(g * (31.0f / 255.0f))), 0, 31);
+    int b5 = std::clamp(static_cast<int>(std::lround(b * (31.0f / 255.0f))), 0, 31);
+    return static_cast<uint16_t>((r5 << 11) | (g5 << 6) | (b5 << 1) | (a_bit ? 1u : 0u));
+}
+
+static inline bool is_pure_venom_body_tid(uint32_t tid) {
+    return (tid >= 2490u && tid <= 2495u) || (tid == 2498u);
+}
+
+static void build_black_venom_palette(uint32_t tid, const uint16_t vanilla[16], uint16_t out_black[16]) {
+    // First pass: find the peak blue intensity of symbiote skin entries in this texture
+    // so forearms/legs/feet (2492, 2495) match torso/arms/head highlight brilliance seamlessly.
+    float peak_b = 120.0f;
+    for (int i = 0; i < 16; ++i) {
+        uint16_t v = vanilla[i];
+        if ((v & 1u) == 0u) continue;
+        float r = static_cast<float>((v >> 11) & 31u) * (255.0f / 31.0f);
+        float g = static_cast<float>((v >> 6)  & 31u) * (255.0f / 31.0f);
+        float b = static_cast<float>((v >> 1)  & 31u) * (255.0f / 31.0f);
+        if (r > 200.0f && g < 30.0f && b > 200.0f) continue;
+        if (r > g + 6.0f) continue;
+        if (r >= 80.0f && g >= 80.0f) continue;
+        bool blue_skin = is_pure_venom_body_tid(tid) || (b >= r + 16.0f && r <= 78.0f && g <= 115.0f);
+        if (blue_skin && b > peak_b) {
+            peak_b = b;
+        }
+    }
+    peak_b = std::clamp(peak_b, 118.0f, 192.0f);
+
+    for (int i = 0; i < 16; ++i) {
+        uint16_t v = vanilla[i];
+        uint16_t a_bit = static_cast<uint16_t>(v & 1u);
+        if (a_bit == 0u) {
+            out_black[i] = v;
+            continue;
+        }
+        float r = static_cast<float>((v >> 11) & 31u) * (255.0f / 31.0f);
+        float g = static_cast<float>((v >> 6)  & 31u) * (255.0f / 31.0f);
+        float b = static_cast<float>((v >> 1)  & 31u) * (255.0f / 31.0f);
+
+        // Preserve magenta transparency key (venomhbar) and pink/red gums/mouth/tongue
+        if ((r > 200.0f && g < 30.0f && b > 200.0f) || (r > g + 6.0f)) {
+            out_black[i] = v;
+            continue;
+        }
+
+        // Preserve & crisply whiten bright white spider emblem, eyes, and teeth
+        if (r >= 80.0f && g >= 80.0f) {
+            if (tid == 2496u || tid == 2497u || tid == 2500u) {
+                float lum = 0.25f * r + 0.50f * g + 0.25f * b;
+                float boost = std::min(255.0f, lum * 1.18f + 12.0f);
+                out_black[i] = pack_rgba5551(boost * 0.96f, boost * 0.98f, std::min(255.0f, boost * 1.02f), a_bit);
+            } else {
+                out_black[i] = v;
+            }
+            continue;
+        }
+
+        bool is_blue_skin = is_pure_venom_body_tid(tid) || (b >= r + 16.0f && r <= 78.0f && g <= 115.0f);
+        if (!is_blue_skin) {
+            out_black[i] = v;
+            continue;
+        }
+
+        // Comic-accurate vibrant obsidian black with cool blue-slate muscular specular gleam
+        float t = std::clamp((b - 24.0f) / std::max(1.0f, peak_b - 24.0f), 0.0f, 1.0f);
+        float p = std::pow(t, 2.15f);
+        float nr = 2.0f + p * 54.0f;
+        float ng = 4.0f + p * 78.0f;
+        float nb = 8.0f + p * 108.0f;
+        if (b <= 52.0f && r <= 12.0f) {
+            nr = 0.0f;
+            ng = (b <= 40.0f) ? 0.0f : 8.0f;
+            nb = (b <= 46.0f) ? 8.0f : 16.0f;
+        }
+
+        // Smoothly preserve anti-aliased edge blend pixels adjacent to white eyes / spider emblem
+        float edge_white = std::clamp((r - 16.0f) / 64.0f, 0.0f, 1.0f);
+        if (edge_white > 0.0f && !is_pure_venom_body_tid(tid)) {
+            float w_lum = std::min(230.0f, ((r + g + b) / 3.0f) * 1.15f);
+            nr = nr * (1.0f - edge_white) + (w_lum * 0.94f) * edge_white;
+            ng = ng * (1.0f - edge_white) + (w_lum * 0.97f) * edge_white;
+            nb = nb * (1.0f - edge_white) + std::min(255.0f, w_lum * 1.04f) * edge_white;
+        }
+        out_black[i] = pack_rgba5551(nr, ng, nb, a_bit);
+    }
+}
+
+} // namespace
+
+extern "C" void spidey_sync_venom_palettes(uint8_t* rdram) {
+    if (!rdram) return;
+
+    const uint32_t tex_table = static_cast<uint32_t>(MEM_W(0x0, S32(0x801050E0u)));
+    const uint32_t tex_count = static_cast<uint32_t>(MEM_W(0x4, S32(0x801050E0u)));
+    if (tex_table < 0x80000000u || tex_table >= 0x807F0000u || tex_count < 2501u || tex_count > 4096u) {
+        return;
+    }
+
+    const bool want_black = spidey_settings_get().black_venom;
+    int updated_count = 0;
+
+    for (auto& slot : s_venom_pal_slots) {
+        if (slot.tid >= tex_count) continue;
+        const uint32_t ent = tex_table + slot.tid * 8u;
+        if (ent < 0x80000000u || ent + 8u >= 0x807F0000u) continue;
+
+        const uint32_t ref_cnt = static_cast<uint32_t>(MEM_W(0x0, static_cast<int32_t>(ent)));
+        const uint32_t tex_hdr = static_cast<uint32_t>(MEM_W(0x4, static_cast<int32_t>(ent)));
+        if (ref_cnt == 0u || tex_hdr < 0x80000000u || tex_hdr + 0x80u >= 0x807F0000u) {
+            // Texture unloaded (e.g. level transition) — clear cached pointer so next load re-snapshots cleanly
+            slot.tex_hdr = 0;
+            slot.pal_ptr = 0;
+            slot.has_snapshot = false;
+            slot.applied_black = false;
+            continue;
+        }
+
+        const uint8_t fmt = MEM_BU(static_cast<int32_t>(tex_hdr), 0x3E);
+        const uint8_t pal_cnt = MEM_BU(static_cast<int32_t>(tex_hdr), 0x40);
+        const uint32_t pal_ptr = static_cast<uint32_t>(MEM_W(0x58, static_cast<int32_t>(tex_hdr)));
+        if (fmt != 2u || pal_cnt != 16u || pal_ptr < 0x80000000u || pal_ptr + 32u >= 0x807F0000u) {
+            continue;
+        }
+
+        if (!slot.has_snapshot || slot.tex_hdr != tex_hdr || slot.pal_ptr != pal_ptr) {
+            slot.tex_hdr = tex_hdr;
+            slot.pal_ptr = pal_ptr;
+            for (int i = 0; i < 16; ++i) {
+                slot.vanilla[i] = static_cast<uint16_t>(MEM_HU(i * 2, static_cast<int32_t>(pal_ptr)));
+            }
+            build_black_venom_palette(slot.tid, slot.vanilla, slot.black);
+            slot.has_snapshot = true;
+            slot.applied_black = false;
+        }
+
+        if (slot.applied_black != want_black) {
+            const uint16_t* src = want_black ? slot.black : slot.vanilla;
+            for (int i = 0; i < 16; ++i) {
+                MEM_H(i * 2, static_cast<int32_t>(pal_ptr)) = static_cast<int16_t>(src[i]);
+            }
+            slot.applied_black = want_black;
+            updated_count++;
+        }
+    }
+
+    if (updated_count > 0) {
+        spidey_buglog_write(SPIDEY_LOG_INFO, "MOD",
+            "Black Suit Venom -> %s (%d Venom CI4 palettes updated live in RDRAM)",
+            want_black ? "ON (Comic Black)" : "OFF (Classic N64 Blue)", updated_count);
     }
 }
 #include <thread>

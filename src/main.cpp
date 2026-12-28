@@ -69,6 +69,7 @@ static void log_boot(const char* msg) { std::ofstream f(spidey_path("spidey_boot
 #include "funcs.h"
 #include "spidey_input.h"
 #include "spidey_menu.h"
+#include "spidey_subtitles.h"
 #include "spidey_interp.h"
 #include "spidey_bug_logger.h"
 #include "spidey_audio_out.h"
@@ -175,6 +176,10 @@ public:
             ) {
                 spidey_menu_draw(appPtr, uCfg, eCfg, genChanged, resChanged, enhChanged);
             };
+            app->hudOverlayCallback = []() {
+                spidey_subtitles_draw();
+            };
+            app->setHudOverlayEnabled(spidey_settings_get().subtitles_enabled);
             if (spidey_settings_get().fullscreen) {
                 spidey_request_fullscreen(true);
             }
@@ -421,7 +426,10 @@ extern "C" void spidey_vblank_tick(uint8_t* rdram, recomp_context* ctx) {
         }
     }
 }
+extern "C" void spidey_sync_venom_palettes(uint8_t* rdram);
+
 extern "C" void spidey_submit_gfx_task(uint8_t* rdram, recomp_context* ctx) {
+    spidey_sync_venom_palettes(rdram);
     static int sub_once = 0; if (++sub_once <= 3) spidey_log_hex("SUBMIT_ENTER", static_cast<uint32_t>(ctx->r5));
     uint32_t tsk = static_cast<uint32_t>(ctx->r5); if (tsk > 0 && tsk < 0x01000000u) tsk |= 0x80000000u;
     uint32_t fb  = static_cast<uint32_t>(ctx->r7);

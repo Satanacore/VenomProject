@@ -219,3 +219,23 @@ text = "extern int g_in_derived_frustum; if (g_in_derived_frustum > 0) g_in_deri
 func = "FUN_80029e60"
 before_vram = 0x8002A100
 text = "extern void spidey_hook_compass_arrow_mtx(uint8_t*, recomp_context*); spidey_hook_compass_arrow_mtx(rdram, ctx);"
+
+[[patches.hook]]
+func = "FUN_800dc0d0"
+before_vram = 0x800DC0D0
+text = "spidey_subtitles_on_sound_start_begin((uint32_t)ctx->r4);"
+
+[[patches.hook]]
+func = "FUN_800dc0d0"
+before_vram = 0x800DC140
+text = "spidey_subtitles_on_sound_start_end((uint32_t)ctx->r2);"
+
+[[patches.hook]]
+func = "FUN_800dc60c"
+before_vram = 0x800DC60C
+text = "spidey_subtitles_on_handle_stop((uint32_t)ctx->r4);"
+
+[[patches.hook]]
+func = "FUN_80030228"
+before_vram = 0x80030228
+text = "spidey_subtitles_clear();"

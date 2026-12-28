@@ -1,4 +1,5 @@
 #include "spidey_menu.h"
+#include "spidey_subtitles.h"
 #include "spidey_audio_out.h"
 #include "spidey_bug_logger.h"
 #include "spidey_paths.h"
@@ -43,6 +44,7 @@ static std::atomic<uint32_t> g_tod_screen_id{0};
 static std::atomic<bool>     g_tod_is_outdoor{false};
 static std::atomic<bool>     g_cutscene_30fps_lock{false};
 static std::atomic<uint32_t> g_camera_cfg_gen{1};
+static std::atomic<uint32_t> g_mods_cfg_gen{1};
 static std::atomic<RT64::Application*> g_last_rt64_app{nullptr};
 
 static bool spidey_is_outdoor_level_name(const std::string& raw) {
@@ -369,6 +371,8 @@ bool spidey_settings_load() {
         g_settings.time_of_day_mode    = std::clamp(j.value("time_of_day_mode", g_settings.time_of_day_mode), 0, 4);
         g_settings.master_volume       = std::clamp(j.value("master_volume", g_settings.master_volume), 0.0f, 1.0f);
         g_settings.audio_muted         = j.value("audio_muted", g_settings.audio_muted);
+        g_settings.black_venom         = j.value("black_venom", g_settings.black_venom);
+        g_settings.subtitles_enabled   = j.value("subtitles_enabled", g_settings.subtitles_enabled);
 
         if (j.contains("controller") && j["controller"].is_object()) {
             const auto& jc = j["controller"];
@@ -398,6 +402,7 @@ bool spidey_settings_load() {
     push_post_process(g_settings);
     spidey_input_set_config(g_settings.controller);
     spidey_camera_bump_config_gen();
+    spidey_mods_bump_config_gen();
     printf("[SpideySettings] Loaded settings from %s\n", kSettingsPath.c_str());
     fflush(stdout);
     return true;
@@ -438,6 +443,8 @@ bool spidey_settings_save() {
     j["time_of_day_mode"]     = g_settings.time_of_day_mode;
     j["master_volume"]        = g_settings.master_volume;
     j["audio_muted"]          = g_settings.audio_muted;
+    j["black_venom"]          = g_settings.black_venom;
+    j["subtitles_enabled"]    = g_settings.subtitles_enabled;
 
     nlohmann::json jc;
     jc["left_deadzone"]         = g_settings.controller.left_deadzone;
@@ -463,11 +470,12 @@ bool spidey_settings_save() {
     }
     out << j.dump(2) << std::endl;
     spidey_buglog_write(SPIDEY_LOG_INFO, "MENU",
-        "Saved settings: Fullscreen=%d Aspect=%d DrawDist=%.2fx ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d",
+        "Saved settings: Fullscreen=%d Aspect=%d DrawDist=%.2fx ResScale=%dx Upscaler=%d MSAA=%d FG=%d RT=%d(%.2f) DynLight=%d(%.2f) Mood=%d 4xAI=%d BlackVenom=%d",
         (int)g_settings.fullscreen, g_settings.aspect_mode, g_settings.draw_distance_mult,
         g_settings.res_scale, g_settings.screen_upscaler, g_settings.msaa_mode,
         g_settings.frame_gen_mode, (int)g_settings.ray_tracing, g_settings.rt_strength,
-        (int)g_settings.dynamic_lighting, g_settings.dyn_light_strength, g_settings.lighting_mood, (int)g_settings.ai_4x_textures);
+        (int)g_settings.dynamic_lighting, g_settings.dyn_light_strength, g_settings.lighting_mood,
+        (int)g_settings.ai_4x_textures, (int)g_settings.black_venom);
     return true;
 }
 
@@ -519,6 +527,14 @@ void spidey_camera_bump_config_gen() {
     g_camera_cfg_gen.fetch_add(1u, std::memory_order_acq_rel);
 }
 
+uint32_t spidey_mods_get_config_gen() {
+    return g_mods_cfg_gen.load(std::memory_order_acquire);
+}
+
+void spidey_mods_bump_config_gen() {
+    g_mods_cfg_gen.fetch_add(1u, std::memory_order_acq_rel);
+}
+
 void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_update) {
     push_post_process(g_settings);
     spidey_input_set_config(g_settings.controller);
@@ -532,6 +548,7 @@ void spidey_settings_apply_to_rt64(RT64::Application* app, bool apply_rt64_updat
     if (apply_rt64_update) {
         app->updateUserConfig(true);
         app->updateEnhancementConfig();
+        app->setHudOverlayEnabled(g_settings.subtitles_enabled);
     }
 }
 
@@ -573,6 +590,12 @@ void spidey_menu_draw(
     }
 
     ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    if (spidey_input_is_remapping()) {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+    } else {
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    }
     ImVec2 center(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
     ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(760.0f, 560.0f), ImGuiCond_FirstUseEver);
@@ -1372,6 +1395,80 @@ void spidey_menu_draw(
                 spidey_input_set_config(ccfg);
                 dirty = true;
             }
+
+            ImGui::EndTabItem();
+        }
+
+        // =====================================================================
+        // TAB 5: MODS (LIVE CHARACTER & VISUAL MOD TOGGLES)
+        // =====================================================================
+        if (ImGui::BeginTabItem("  Mods  ")) {
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Character & Visual Mods  (Applied Live Without Reloading!)");
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            if (ImGui::Checkbox("Black Suit Venom", &g_settings.black_venom)) {
+                spidey_mods_bump_config_gen();
+                dirty = true;
+                set_banner(g_settings.black_venom
+                    ? "Black Suit Venom ON — comic-accurate vibrant black restored live!"
+                    : "Black Suit Venom OFF — classic N64 dark blue Venom restored.");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Changes Venom's suit color from classic N64 blue to comic-accurate black.");
+            }
+
+            ImGui::Indent(24.0f);
+            ImGui::TextColored(ImVec4(0.95f, 0.84f, 0.42f, 1.0f), "Restore Venom's vibrant black");
+            ImGui::TextWrapped(
+                "Changes Venom's suit color from classic N64 blue to comic-accurate black. "
+                "Remaps Venom's gameplay, cutscene, and boss HUD palettes to deep glossy obsidian black "
+                "with cool comic-book muscle highlights while preserving his stark white spider emblem, eyes, teeth, and mouth.");
+            ImGui::Spacing();
+            ImGui::TextColored(
+                g_settings.black_venom ? ImVec4(0.45f, 0.95f, 0.62f, 1.0f) : ImVec4(0.55f, 0.78f, 1.0f, 1.0f),
+                "Current Appearance: %s",
+                g_settings.black_venom ? "Comic-Accurate Black Venom (Mod Active)" : "Classic N64 Dark Blue Venom (Default)");
+            ImGui::Unindent(24.0f);
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            if (ImGui::Checkbox("In-Game Subtitles", &g_settings.subtitles_enabled)) {
+                if (app) {
+                    app->setHudOverlayEnabled(g_settings.subtitles_enabled);
+                }
+                if (!g_settings.subtitles_enabled) {
+                    spidey_subtitles_clear();
+                }
+                dirty = true;
+                set_banner(g_settings.subtitles_enabled
+                    ? "In-Game Subtitles ON — spoken dialogue captions with speaker labels enabled!"
+                    : "In-Game Subtitles OFF — subtitle overlay hidden.");
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Displays live dialogue subtitles with color-coded speaker name labels during gameplay and cutscenes.");
+            }
+
+            ImGui::Indent(24.0f);
+            ImGui::TextColored(ImVec4(0.95f, 0.84f, 0.42f, 1.0f), "Dialogue Subtitles + Speaker Labels");
+            ImGui::TextWrapped(
+                "Shows live closed captions at the bottom of the screen with a color-coded speaker badge "
+                "(Spider-Man, Stan Lee, Venom, Black Cat, Doc Ock, Scorpion, Rhino, Mysterio, Carnage, and more) "
+                "whenever a character speaks during gameplay, boss fights, tips, or comic cutscenes.");
+            ImGui::Spacing();
+            ImGui::TextColored(
+                g_settings.subtitles_enabled ? ImVec4(0.45f, 0.95f, 0.62f, 1.0f) : ImVec4(0.75f, 0.78f, 0.85f, 1.0f),
+                "Current Status: %s",
+                g_settings.subtitles_enabled ? "Subtitles Active (ON)" : "Subtitles Hidden (OFF)");
+            ImGui::Unindent(24.0f);
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextDisabled("All mod toggles synchronize automatically with SpideyLauncher via spidey_settings.json.");
 
             ImGui::EndTabItem();
         }

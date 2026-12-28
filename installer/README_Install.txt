@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v1.0.0)
+VenomProject - Spider-Man (2000) HD Recomp (v1.1.0)
 =====================================================
 
 REQUIREMENTS
@@ -30,35 +30,43 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a fan recompilation (v1.0.0). Keep backups of your saves.
-- What's new in v1.0.0:
-  * Silky-Smooth 180+ FPS Interpolation & Stutter Elimination:
-    - Fixed full-level / "New York" sign vanishing flashes in RT64's view-proj
-      matrix decomposition and rigid-body interpolation during camera turns and
-      opening cutscenes.
-    - Unlocked opening cutscene & gameplay interpolation so buildings glide
-      smoothly with zero 30Hz hitching.
-  * True 16:9 Widescreen Culling & Draw Distance / Fog Scaling:
-    - Widened both the 3D frustum plane culler and the 2D XZ convex-hull world
-      chunk culler so far-right rooftop ledges and neighboring buildings never
-      pop in/out when turning the camera in 16:9 widescreen.
-    - Added live-toggleable Draw Distance & Fog scaling (1.0x - 2.5x) in both
-      SpideyLauncher and the [F2] in-game menu, and removed the distorted FOV
-      override for clean authentic framing.
-  * Cutscene & HUD Reliability Fixes:
-    - Fixed Black Cat / tip-item cutscene crash (0xC0000005 in RT64 buffer
-      uploader) via bounds-checked transform indexing and guarded matrix reads.
-    - Fixed the Spidey Compass arrow intermittently disappearing by clearing
-      inherited backface-culling / alpha-compare / prim-depth / cycle-type
-      state, clamping its ortho depth to z=0, and assigning a dedicated stable
-      RT64 transform ID.
-  * Safe Background / Alt+Tab Input Blocking (Windows & Linux):
-    - Completely ignores keyboard, controller, chord, hotkey, and rumble inputs
-      whenever the game window loses focus (Alt+Tab, minimized, or typing in
-      another window), preventing accidental menu actions or save overwrites.
-  * Includes all v0.3.x & v0.2.x features: Built-in one-click auto-updater with
-    SHA-256 verification, Controller Pak auto-load for instant CONTINUE, 16:9
-    widescreen, FPS-decoupled WASAPI / SDL2 audio, and instant Alt+F4 exit.
+- This is a fan recompilation (v1.1.0). Keep backups of your saves.
+- What's new in v1.1.0:
+  * New "Mods" Tab in SpideyLauncher & In-Game [F2] Menu (Windows & Linux):
+    - Added a dedicated Mods tab to both SpideyLauncher (with live palette
+      swatch preview & Venom portrait) and the in-game [F2] overlay, fully
+      synchronized via spidey_settings.json with mouse, keyboard, and gamepad
+      navigation.
+  * "Black Suit Venom" Mod (Restore Venom's Vibrant Black):
+    - New toggle (OFF by default) lets players switch live between classic N64
+      dark blue Venom and comic-accurate glossy obsidian black Venom with cool
+      blue-slate muscular highlights while preserving his white spider emblem,
+      eyes, teeth, and mouth.
+    - Updates Venom's gameplay model, cutscene model, and boss HUD portraits
+      instantly mid-game or mid-cutscene with zero reload required.
+  * In-Game Subtitles with Speaker Name Labels & Multi-Cue Sync:
+    - Full verbatim closed captions for all 486 spoken N64 voice lines across
+      gameplay quips, Black Cat tips, boss banter, and comic-book cutscenes
+      (remapped via the exact N64 libmus BFX wave table and synced to
+      MusHandleStop so skipped cutscenes clear immediately).
+    - Long monologues and multi-speaker scenes (Stan Lee's opening narration,
+      Lizard's sewer directions, and Mary Jane / Spider-Man / Venom) advance
+      live with timed cues and color-coded Speaker Name badges.
+    - Enabled by default and toggleable ON/OFF anytime from both the Launcher
+      Mods tab and the in-game [F2] Mods tab.
+  * Fixed F11 Fullscreen Freeze on the Startup Legal Screen:
+    - Fixed a D3D12 auto-reset fence deadlock inside RT64's FSR 4.1.2 upscaler
+      when switching from Windowed mode to Fullscreen (F11 / Alt+Enter) on the
+      startup legal screen or expanding the game window.
+  * Fully Automatic Launcher Update Checking:
+    - SpideyLauncher now automatically searches GitHub Releases on launch,
+      periodically in the background, and after closing the game without
+      requiring users to press a "Check for Updates" button.
+  * Includes all v1.0.0 & earlier updates: Silky-smooth 180+ FPS interpolation
+    with zero vanishing flashes, 16:9 frustum culling & live Draw Distance/Fog
+    scaling, Black Cat cutscene crash fix, Spidey Compass arrow fix, background
+    Alt+Tab input blocking, built-in SHA-256 auto-updater, Controller Pak auto-
+    load, and FPS-decoupled WASAPI / SDL2 audio.
 - Settings can be changed in the launcher or in-game with F2.
 - Logs are written to this folder: spidey_bug_report.log, spidey_boot.log, spidey_diag.log.
 - Bug reports, updates and community: https://github.com/Satanacore/VenomProject

@@ -48,6 +48,10 @@ struct SpideySettings {
     float master_volume = 1.0f;      // 0.0 .. 1.0
     bool  audio_muted = false;
 
+    // Mods (live toggleable in-game [F2] & Launcher, synced via spidey_settings.json)
+    bool  black_venom = false;       // false = Classic N64 Dark Blue Venom, true = Comic-Accurate Black Venom
+    bool  subtitles_enabled = true;  // true = Show in-game dialogue subtitles with speaker name badge
+
     // Controller Remapping & Preferences
     SpideyControllerConfig controller;
 
@@ -73,6 +77,10 @@ uint32_t spidey_get_current_screen_id();
 // Camera projection / frustum live-config generation counter (bumped on aspect / draw distance change)
 uint32_t spidey_camera_get_config_gen();
 void spidey_camera_bump_config_gen();
+
+// Mods live-config generation counter (bumped on Black Suit Venom toggle for instant RDRAM palette swap)
+uint32_t spidey_mods_get_config_gen();
+void spidey_mods_bump_config_gen();
 
 // Conditional stock N64 30 FPS lock while a cutscene or CPlayer scripted-control sequence is active
 void spidey_set_cutscene_30fps_lock(bool active);

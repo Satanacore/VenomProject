@@ -36,7 +36,7 @@ if(NOT SPIDEY_RECOMP_FUNCS)
 endif()
 
 link_directories("${SDL2_ROOT}/lib/x64")
-add_executable(SpideyHDRecomp src/main.cpp src/spidey_hooks.cpp src/spidey_mips_exec.cpp src/spidey_input.cpp src/spidey_mempak.cpp src/spidey_menu.cpp src/spidey_interp.cpp src/spidey_bug_logger.cpp src/spidey_audio_out.cpp src/n_aspMain_recomp.cpp ${SPIDEY_RECOMP_FUNCS})
+add_executable(SpideyHDRecomp src/main.cpp src/spidey_hooks.cpp src/spidey_mips_exec.cpp src/spidey_input.cpp src/spidey_mempak.cpp src/spidey_menu.cpp src/spidey_subtitles.cpp src/spidey_interp.cpp src/spidey_bug_logger.cpp src/spidey_audio_out.cpp src/n_aspMain_recomp.cpp ${SPIDEY_RECOMP_FUNCS})
 if(WIN32)
     target_sources(SpideyHDRecomp PRIVATE src/spidey_app.rc)
 endif()
