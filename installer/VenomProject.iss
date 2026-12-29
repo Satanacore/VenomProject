@@ -1,9 +1,9 @@
 ; VenomProject - Spider-Man (2000) HD Recomp
-; Inno Setup 6 script. Builds ..\dist\VenomProject_Setup_v2.0.0.exe
+; Inno Setup 6 script. Builds ..\dist\VenomProject_Setup_v2.0.1.exe
 ; Run from this folder:  ISCC.exe VenomProject.iss
 
 #define MyAppName "VenomProject - Spider-Man (2000) HD Recomp"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "VenomProject"
 #define MyAppURL "https://github.com/Satanacore/VenomProject"
 #define MyAppExeName "SpideyLauncher.exe"
@@ -77,6 +77,9 @@ Name: "{app}\textures\packs"
 Name: "{app}\config\mods"
 Name: "{app}\config\mod_config"
 Name: "{app}\config\saves"
+Name: "{app}\extras\minigame\roms"
+Name: "{app}\extras\minigame\cfg"
+Name: "{app}\extras\minigame\nvram"
 
 [Icons]
 Name: "{group}\Spidey Launcher"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"

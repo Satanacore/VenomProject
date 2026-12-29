@@ -43,3 +43,17 @@
 *.orig
 *.user
 .vs/
+
+# Bonus JAKKS Plug & Play minigame (MAME binary, support files, ROMs, config & NVRAM)
+extras/minigame/mame
+extras/minigame/*.exe
+extras/minigame/*
+!extras/minigame/roms/
+!extras/minigame/cfg/
+!extras/minigame/nvram/
+extras/minigame/roms/*
+!extras/minigame/roms/.gitkeep
+extras/minigame/cfg/*
+!extras/minigame/cfg/.gitkeep
+extras/minigame/nvram/*
+!extras/minigame/nvram/.gitkeep

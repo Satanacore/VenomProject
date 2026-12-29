@@ -19,7 +19,7 @@ When submitting a bug report in the Discord, please include:
 * Where in the game the issue occurred (e.g., Title Screen, specific level, menu)
 * Screenshots, video clips, or crash logs if available
 
-## Download & Install (v2.0.0)
+## Download & Install (v2.0.1)
 
 Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are published on the **Releases** page of this repository.
 
@@ -27,7 +27,15 @@ Prebuilt Windows x64 installers and portable Linux x86_64 `.AppImage` builds are
 * **You must supply your own legally obtained *Spider-Man* (USA) N64 ROM** (`.z64`, `.v64` or `.n64`).
 * Place the ROM in the install folder as `Spider-Man (USA).z64`, or pick it once in the launcher's **ROM SETUP → Select ROM...** tab and press **COPY ROM & PLAY SPIDER-MAN** (or return to **HOME & PLAY** and press **PLAY SPIDER-MAN**). The launcher copies/normalizes it next to the game executable and launches the game. No compiler, CMake, Python or separate runtime install is needed.
 
-### What's New in v2.0.0
+### What's New in v2.0.1
+
+* **Bonus: JAKKS Spider-Man Plug & Play Minigame Launcher (Windows & Linux):**
+  * Added a **`Bonus: JAKKS Plug & Play`** button in **Home & Play** and a dedicated setup card in **Mods & Extras** that spawns a standalone MAME process directly into **JAKKS Spider-Man (2004 Plug & Play, `jak_spdm.zip`)** and optionally **Spider-Man 3 (2007 Plug & Play, `jak_spd3.zip`)** via a selector popup when both ROMs are present.
+  * **One-Click Setup Browsers:** Includes **`Browse for mame.exe`** / **`Browse for mame`** and **`Browse for .zip file`** buttons—automatically detects and silently extracts official Windows MAME 7-Zip self-extracting installers (`mame028x_64bit.exe`) without self-overwrite errors.
+  * **Linux & Read-Only AppImage Support:** Auto-discovers local `extras/minigame/mame` or system `$PATH` `mame` (`/usr/bin/mame`, `/usr/games/mame`), stores writable config, NVRAM, and ROMs in `~/.local/share/VenomProject/minigame/`, combines bundled + user ROM paths via `;`, and spawns cleanly with `fork()` / `execvp()` / `waitpid()`.
+  * **Seamless Window & Gamepad Hand-Off:** Minimizes/hides the launcher and pauses controller polling while MAME runs, then automatically restores and refocuses the launcher when you exit MAME.
+
+### Previous v2.0.0 Highlights
 
 * **"Into the Spider-Verse" 3D Comic-Book Visual Filter (Windows & Linux):**
   * Dedicated RT64 3D post-processing shader pass (`SpiderVersePS.hlsl`, DXIL + SPIR-V, non-MSAA & MSAA variants) toggleable live from both **SpideyLauncher → Mods** and the in-game **`[F2]` → Mods** tab (`spiderverse_filter = false` by default, zero restart required).

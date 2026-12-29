@@ -1,4 +1,4 @@
-VenomProject - Spider-Man (2000) HD Recomp (v2.0.0)
+VenomProject - Spider-Man (2000) HD Recomp (v2.0.1)
 =====================================================
 
 REQUIREMENTS
@@ -30,8 +30,29 @@ FILES IN THIS FOLDER
 - textures\packs\           : Put HD texture packs (.rtz, .zip or folders) here
 
 NOTES
-- This is a fan recompilation (v2.0.0). Keep backups of your saves.
-- What's new in v2.0.0:
+- This is a fan recompilation (v2.0.1). Keep backups of your saves.
+- What's new in v2.0.1:
+  * Bonus: JAKKS Spider-Man Plug & Play Minigame Launcher (Windows & Linux):
+    - Added a "Bonus: JAKKS Plug & Play" launch button in SpideyLauncher's
+      Home & Play menu and a dedicated card in the Mods & Extras tab.
+    - Supports both JAKKS Spider-Man (2004 Plug & Play, jak_spdm.zip) and
+      optional Spider-Man 3 (2007 Plug & Play, jak_spd3.zip) via a standalone
+      MAME process (with a dual-game selector popup when both ROMs are present).
+    - Includes one-click "Browse for mame.exe" / "Browse for mame" and "Browse
+      for .zip file" buttons, plus automatic 7-Zip SFX extraction on Windows if
+      you select an official MAME Windows self-extracting installer.
+    - Full Linux & read-only AppImage support: auto-discovers bundled or system
+      $PATH mame (/usr/bin/mame, /usr/games/mame), stores writable cfg/nvram/roms
+      in ~/.local/share/VenomProject/minigame/, and spawns MAME cleanly with
+      fork()/execvp()/waitpid() (zero zombie processes).
+    - Minimizes/hides the launcher and pauses controller polling while MAME
+      runs, then automatically restores and refocuses the launcher on exit.
+  * Includes all v2.0.0, v1.1.0 & v1.0.0 features: Into the Spider-Verse 3D
+    comic-book filter with 2D UI/subtitle exclusion, optional 12 FPS ("on twos")
+    stepped character animation, Spider-Noir cinematic B&W filter, Black Suit
+    Venom live palette mod, verbatim in-game subtitles with speaker badges,
+    180+ FPS interpolation, and AMD FSR 4.1.2 ML.
+- Previous v2.0.0 highlights:
   * "Into the Spider-Verse" 3D Comic-Book Visual Filter (Windows & Linux):
     - New toggle in both SpideyLauncher and the in-game [F2] Mods tab (OFF by
       default, live toggleable without restarting) powered by a dedicated RT64

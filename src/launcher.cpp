@@ -1,5 +1,14 @@
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <cerrno>
+#include <cstdlib>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <SDL.h>
 #include <nfd.h>
 #include "imgui.h"
@@ -160,6 +169,27 @@ static bool         g_test_update_dryrun      = false;
 static bool         g_test_update_autodl      = false;
 static HANDLE       g_game_proc = nullptr;
 
+// Bonus JAKKS Spider-Man Plug & Play (standalone MAME process) state
+static SDL_Window*           g_main_win = nullptr;
+static bool                  g_mame_exe_exists = false;
+static bool                  g_jak_spdm_exists = false;
+static bool                  g_jak_spd3_exists = false;
+static bool                  g_mame_unlocked   = false;
+static std::string           g_minigame_dir;
+static std::string           g_minigame_user_dir;
+static std::string           g_mame_exe_path;
+static std::atomic<bool>     g_mame_running{ false };
+static std::atomic<bool>     g_mame_just_exited{ false };
+static std::atomic<uint32_t> g_mame_exit_code{ 0 };
+static std::atomic<bool>     g_mame_extracting{ false };
+static std::atomic<bool>     g_mame_extract_done{ false };
+static std::atomic<bool>     g_mame_extract_ok{ false };
+static std::string           g_mame_pending_rom;
+static std::string           g_mame_pending_title;
+static std::string           g_mame_active_title;
+static std::thread           g_mame_wait_thread;
+static std::thread           g_mame_extract_thread;
+
 // Cached environment inspection
 static bool         g_exe_exists = false;
 static bool         g_rom_valid  = false;
@@ -254,6 +284,609 @@ static bool safe_is_dir(const fs::path& p) {
     return fs::is_directory(p, ec);
 }
 
+static void open_external_url(const std::string& url);
+
+static fs::path resolve_minigame_dir() {
+    fs::path exe_rel = fs::path(spidey_exe_dir()) / "extras" / "minigame";
+#ifdef _WIN32
+    if (safe_exists(exe_rel / "mame.exe")) {
+        return exe_rel;
+    }
+    if (spidey_root_dir() != spidey_exe_dir()) {
+        fs::path root_rel = fs::path(spidey_root_dir()) / "extras" / "minigame";
+        if (safe_exists(root_rel / "mame.exe") || safe_exists(root_rel / "roms" / "jak_spdm.zip") || safe_is_dir(root_rel)) {
+            return root_rel;
+        }
+    }
+#else
+    if (safe_exists(exe_rel / "mame") || safe_exists(exe_rel / "roms" / "jak_spdm.zip") || safe_exists(exe_rel / "roms" / "jak_spd3.zip")) {
+        return exe_rel;
+    }
+    if (spidey_root_dir() != spidey_exe_dir()) {
+        fs::path root_rel = fs::path(spidey_root_dir()) / "extras" / "minigame";
+        if (safe_exists(root_rel / "mame") || safe_exists(root_rel / "roms" / "jak_spdm.zip") || safe_exists(root_rel / "roms" / "jak_spd3.zip") || safe_is_dir(root_rel)) {
+            return root_rel;
+        }
+    }
+#endif
+    return exe_rel;
+}
+
+#ifndef _WIN32
+static fs::path resolve_linux_minigame_user_dir() {
+    const char* home = std::getenv("HOME");
+    if (home && home[0]) {
+        return fs::path(home) / ".local" / "share" / "VenomProject" / "minigame";
+    }
+    return fs::path(spidey_root_dir()) / "extras" / "minigame";
+}
+
+static bool is_linux_executable_file(const fs::path& p) {
+    return safe_exists(p) && !safe_is_dir(p) && (access(p.c_str(), X_OK) == 0);
+}
+
+static std::string find_linux_mame_executable(const fs::path& local_mg_dir, const fs::path& user_mg_dir) {
+    // 1. Local bundled binary relative to executable / AppDir
+    fs::path bundled = local_mg_dir / "mame";
+    if (is_linux_executable_file(bundled)) {
+        return bundled.string();
+    }
+    // 2. User-installed portable binary in ~/.local/share/VenomProject/minigame/mame
+    fs::path user_bin = user_mg_dir / "mame";
+    if (is_linux_executable_file(user_bin)) {
+        return user_bin.string();
+    }
+    // 3. System $PATH lookup via access(..., X_OK)
+    if (const char* path_env = std::getenv("PATH")) {
+        std::string path_str(path_env);
+        size_t pos = 0;
+        while (pos <= path_str.size()) {
+            size_t next = path_str.find(':', pos);
+            std::string dir = (next == std::string::npos) ? path_str.substr(pos) : path_str.substr(pos, next - pos);
+            if (!dir.empty()) {
+                fs::path cand = fs::path(dir) / "mame";
+                if (is_linux_executable_file(cand)) {
+                    return cand.string();
+                }
+            }
+            if (next == std::string::npos) break;
+            pos = next + 1;
+        }
+    }
+    // 4. Explicit fallback to standard Debian/Ubuntu/Fedora/Arch MAME locations
+    const char* std_paths[] = { "/usr/bin/mame", "/usr/games/mame", "/usr/local/bin/mame" };
+    for (const char* sp : std_paths) {
+        fs::path cand(sp);
+        if (is_linux_executable_file(cand)) {
+            return cand.string();
+        }
+    }
+    return {};
+}
+#endif
+
+static void refresh_minigame_status() {
+    fs::path local_dir = resolve_minigame_dir();
+    g_minigame_dir = spidey_normalize_slashes(local_dir.string());
+#ifdef _WIN32
+    g_minigame_user_dir = g_minigame_dir;
+    fs::path mame_exe   = local_dir / "mame.exe";
+    g_mame_exe_exists   = safe_exists(mame_exe);
+    g_mame_exe_path     = g_mame_exe_exists ? spidey_normalize_slashes(mame_exe.string()) : std::string();
+    g_jak_spdm_exists   = safe_exists(local_dir / "roms" / "jak_spdm.zip");
+    g_jak_spd3_exists   = safe_exists(local_dir / "roms" / "jak_spd3.zip");
+    g_mame_unlocked     = g_mame_exe_exists && g_jak_spdm_exists;
+#else
+    fs::path user_dir   = resolve_linux_minigame_user_dir();
+    g_minigame_user_dir = spidey_normalize_slashes(user_dir.string());
+    g_mame_exe_path     = find_linux_mame_executable(local_dir, user_dir);
+    g_mame_exe_exists   = !g_mame_exe_path.empty();
+    g_jak_spdm_exists   = safe_exists(local_dir / "roms" / "jak_spdm.zip") || safe_exists(user_dir / "roms" / "jak_spdm.zip");
+    g_jak_spd3_exists   = safe_exists(local_dir / "roms" / "jak_spd3.zip") || safe_exists(user_dir / "roms" / "jak_spd3.zip");
+    g_mame_unlocked     = g_mame_exe_exists && (g_jak_spdm_exists || g_jak_spd3_exists);
+#endif
+}
+
+#ifdef _WIN32
+static bool is_7z_sfx_exe(const fs::path& exe_path) {
+    std::ifstream in(exe_path, std::ios::binary);
+    if (!in.is_open()) return false;
+    // Official MAME Windows releases are 7-Zip SFX archives whose 6-byte 7z magic
+    // appears right after the ~100-350 KB SFX stub.
+    std::vector<uint8_t> buf(512 * 1024);
+    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    const size_t n = static_cast<size_t>(in.gcount());
+    if (n < 6) return false;
+    static const uint8_t k7zSig[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
+    for (size_t i = 0; i + 6 <= n; ++i) {
+        if (std::memcmp(buf.data() + i, k7zSig, 6) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void extract_mame_sfx_async(const fs::path& sfx_path, const fs::path& mg_dir, bool delete_sfx_after,
+                                   const char* auto_launch_rom = nullptr, const char* auto_launch_title = nullptr) {
+    if (g_mame_extracting.load()) {
+        show_toast("Already extracting MAME - please wait...", 2.5f);
+        return;
+    }
+    if (g_mame_extract_thread.joinable()) {
+        g_mame_extract_thread.join();
+    }
+
+    g_mame_pending_rom   = auto_launch_rom ? auto_launch_rom : "";
+    g_mame_pending_title = auto_launch_title ? auto_launch_title : "";
+    g_mame_extract_ok.store(false);
+    g_mame_extract_done.store(false);
+    g_mame_extracting.store(true);
+
+    show_toast("Detected MAME 7-Zip installer - extracting to extras/minigame/...", 5.0f);
+    add_log(std::string("[MINIGAME] Extracting MAME 7-Zip SFX: ") + spidey_normalize_slashes(sfx_path.string()));
+
+    fs::path sfx_copy = sfx_path;
+    fs::path dst_dir  = mg_dir;
+    g_mame_extract_thread = std::thread([sfx_copy, dst_dir, delete_sfx_after]() mutable {
+        std::error_code ec;
+        fs::create_directories(dst_dir / "roms", ec);
+        fs::create_directories(dst_dir / "cfg", ec);
+        fs::create_directories(dst_dir / "nvram", ec);
+
+        // Make sure the SFX never executes from the destination mame.exe path itself
+        // (which causes 7-Zip "Can not delete output file: being used by another process").
+        fs::path run_sfx = sfx_copy;
+        bool should_delete = delete_sfx_after;
+        fs::path target_mame = dst_dir / "mame.exe";
+        if (fs::exists(target_mame, ec) && fs::equivalent(sfx_copy, target_mame, ec)) {
+            ec.clear();
+            fs::path tmp_sfx = dst_dir / "_mame_sfx_installer.exe";
+            fs::remove(tmp_sfx, ec);
+            ec.clear();
+            fs::rename(target_mame, tmp_sfx, ec);
+            if (ec) {
+                add_log(std::string("[ERROR] Failed to stage MAME SFX for extraction: ") + ec.message());
+                g_mame_extract_ok.store(false);
+                g_mame_extracting.store(false);
+                g_mame_extract_done.store(true);
+                return;
+            }
+            run_sfx = tmp_sfx;
+            should_delete = true;
+        }
+
+        std::string sfx_native = run_sfx.make_preferred().string();
+        std::string dir_native = dst_dir.make_preferred().string();
+        // 7-Zip SFX silent extraction directly into extras/minigame/ (overwrite all)
+        std::string cmd = "\"" + sfx_native + "\" -o\"" + dir_native + "\" -y";
+        std::vector<char> cmd_buf(cmd.begin(), cmd.end());
+        cmd_buf.push_back('\0');
+
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        bool ok = false;
+        if (CreateProcessA(sfx_native.c_str(), cmd_buf.data(), nullptr, nullptr, FALSE, 0, nullptr, dir_native.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            ok = (code == 0) && fs::exists(target_mame, ec) && !is_7z_sfx_exe(target_mame);
+            char mb[160];
+            snprintf(mb, sizeof(mb), "[MINIGAME] MAME SFX extraction finished (code=%lu, ok=%d).", (unsigned long)code, ok ? 1 : 0);
+            add_log(mb);
+        } else {
+            DWORD err = GetLastError();
+            char eb[192];
+            snprintf(eb, sizeof(eb), "[ERROR] Failed to start MAME SFX extractor (Win32 error=%lu).", (unsigned long)err);
+            add_log(eb);
+        }
+
+        if (should_delete) {
+            ec.clear();
+            fs::remove(run_sfx, ec);
+        }
+
+        g_mame_extract_ok.store(ok);
+        g_mame_extracting.store(false);
+        g_mame_extract_done.store(true);
+    });
+}
+#endif
+
+static void launch_jakks_minigame(const char* rom_short_name, const char* display_title) {
+    if (g_mame_extracting.load()) {
+        show_toast("MAME is currently extracting - please wait a moment...", 3.0f);
+        return;
+    }
+    if (g_mame_running.load()) {
+        show_toast("JAKKS Plug & Play is already running!", 2.5f);
+        return;
+    }
+    refresh_minigame_status();
+    if (!g_mame_exe_exists) {
+#ifdef _WIN32
+        show_toast("Place mame.exe and jak_spdm.zip in extras/minigame/ to unlock.", 4.0f);
+#else
+        show_toast("Install 'mame' (e.g., sudo apt install mame) and place jak_spdm.zip in ~/.local/share/VenomProject/minigame/roms/ to unlock.", 4.5f);
+#endif
+        return;
+    }
+
+#ifdef _WIN32
+    fs::path mg_dir(g_minigame_dir);
+    fs::path mame_exe = mg_dir / "mame.exe";
+    fs::path rom_zip  = mg_dir / "roms" / (std::string(rom_short_name) + ".zip");
+    if (!safe_exists(rom_zip)) {
+        show_toast("Missing minigame ROM in extras/minigame/roms/", 3.5f);
+        return;
+    }
+
+    // If the user dropped/copied an official MAME 7-Zip SFX archive as mame.exe,
+    // safely stage-rename and extract it first (avoiding self-overwrite lock) and auto-launch!
+    if (is_7z_sfx_exe(mame_exe)) {
+        extract_mame_sfx_async(mame_exe, mg_dir, true, rom_short_name, display_title);
+        return;
+    }
+
+    std::error_code ec;
+    fs::create_directories(mg_dir / "cfg", ec);
+    fs::create_directories(mg_dir / "nvram", ec);
+
+    std::string exe_native = mame_exe.make_preferred().string();
+    std::string dir_native = mg_dir.make_preferred().string();
+    std::string cmd_line = "\"" + exe_native + "\" " + std::string(rom_short_name)
+        + " -rompath \".\\roms\" -cfg_directory \".\\cfg\" -nvram_directory \".\\nvram\""
+        + " -skip_gameinfo -nowindow -joy -nofilter";
+    std::vector<char> cmd_buf(cmd_line.begin(), cmd_line.end());
+    cmd_buf.push_back('\0');
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(
+            exe_native.c_str(),
+            cmd_buf.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            0,
+            nullptr,
+            dir_native.c_str(),
+            &si,
+            &pi)) {
+        DWORD err = GetLastError();
+        char eb[256];
+        snprintf(eb, sizeof(eb), "[ERROR] Failed to launch MAME (%s, Win32 error=%lu).", rom_short_name, (unsigned long)err);
+        add_log(eb);
+        show_toast("Failed to launch JAKKS Plug & Play (mame.exe error)", 4.0f);
+        return;
+    }
+
+    CloseHandle(pi.hThread);
+    g_mame_active_title = display_title ? display_title : "JAKKS Spider-Man Plug & Play";
+    g_mame_running.store(true);
+    g_mame_just_exited.store(false);
+    add_log(std::string("[MINIGAME] Launched ") + g_mame_active_title + " (" + rom_short_name + ")");
+
+    // Minimize and hide the launcher window while MAME runs; controller polling pauses automatically.
+    if (g_main_win) {
+        SDL_MinimizeWindow(g_main_win);
+        SDL_HideWindow(g_main_win);
+    }
+
+    if (g_mame_wait_thread.joinable()) {
+        g_mame_wait_thread.join();
+    }
+    HANDLE hProc = pi.hProcess;
+    g_mame_wait_thread = std::thread([hProc]() {
+        WaitForSingleObject(hProc, INFINITE);
+        DWORD code = 0;
+        GetExitCodeProcess(hProc, &code);
+        CloseHandle(hProc);
+        g_mame_exit_code.store(static_cast<uint32_t>(code));
+        g_mame_running.store(false);
+        g_mame_just_exited.store(true);
+    });
+#else
+    fs::path local_dir(g_minigame_dir);
+    fs::path user_dir(g_minigame_user_dir);
+    fs::path local_roms = local_dir / "roms";
+    fs::path user_roms  = user_dir / "roms";
+    fs::path user_cfg   = user_dir / "cfg";
+    fs::path user_nvram = user_dir / "nvram";
+
+    std::string rom_file = std::string(rom_short_name) + ".zip";
+    if (!safe_exists(local_roms / rom_file) && !safe_exists(user_roms / rom_file)) {
+        show_toast("Missing minigame ROM in ~/.local/share/VenomProject/minigame/roms/", 4.0f);
+        return;
+    }
+
+    // Ensure writable user storage exists (AppImages mount as read-only filesystems).
+    std::error_code ec;
+    fs::create_directories(user_roms, ec);
+    fs::create_directories(user_cfg, ec);
+    fs::create_directories(user_nvram, ec);
+
+    // MAME expects ';' as the multi-directory rompath separator on all platforms.
+    std::string combined_rompath = (local_roms != user_roms)
+        ? (local_roms.string() + ";" + user_roms.string())
+        : user_roms.string();
+
+    std::string mame_bin = g_mame_exe_path;
+    std::string rom_arg(rom_short_name);
+    std::string cfg_arg   = user_cfg.string();
+    std::string nvram_arg = user_nvram.string();
+    std::string work_dir  = user_dir.string();
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        add_log(std::string("[ERROR] fork() failed launching MAME: ") + std::strerror(errno));
+        show_toast("Failed to launch JAKKS Plug & Play (fork error)", 4.0f);
+        return;
+    }
+    if (pid == 0) {
+        if (chdir(work_dir.c_str()) != 0) {
+            // Non-fatal: MAME receives absolute paths for rompath/cfg/nvram.
+        }
+        const char* argv[] = {
+            mame_bin.c_str(),
+            rom_arg.c_str(),
+            "-rompath",        combined_rompath.c_str(),
+            "-cfg_directory",  cfg_arg.c_str(),
+            "-nvram_directory", nvram_arg.c_str(),
+            "-skip_gameinfo",
+            "-nowindow",
+            "-joy",
+            "-nofilter",
+            nullptr
+        };
+        execvp(mame_bin.c_str(), const_cast<char* const*>(argv));
+        _exit(127);
+    }
+
+    g_mame_active_title = display_title ? display_title : "JAKKS Spider-Man Plug & Play";
+    g_mame_running.store(true);
+    g_mame_just_exited.store(false);
+    add_log(std::string("[MINIGAME] Launched ") + g_mame_active_title + " (" + rom_short_name + ") via " + mame_bin);
+
+    // Minimize and hide the launcher window while MAME runs; controller polling pauses automatically.
+    if (g_main_win) {
+        SDL_MinimizeWindow(g_main_win);
+        SDL_HideWindow(g_main_win);
+    }
+
+    if (g_mame_wait_thread.joinable()) {
+        g_mame_wait_thread.join();
+    }
+    g_mame_wait_thread = std::thread([pid]() {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) break;
+        }
+        uint32_t code = WIFEXITED(status) ? static_cast<uint32_t>(WEXITSTATUS(status)) : 1u;
+        g_mame_exit_code.store(code);
+        g_mame_running.store(false);
+        g_mame_just_exited.store(true);
+    });
+#endif
+}
+
+static void browse_for_mame_exe() {
+    nfdu8char_t* outPath = nullptr;
+#ifdef _WIN32
+    nfdu8filteritem_t filters[1] = { { "MAME Executable (mame.exe)", "exe" } };
+    if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) != NFD_OKAY || !outPath) {
+        return;
+    }
+#else
+    if (NFD_OpenDialogU8(&outPath, nullptr, 0, nullptr) != NFD_OKAY || !outPath) {
+        return;
+    }
+#endif
+    fs::path src(outPath);
+    NFD_FreePathU8(outPath);
+
+    std::error_code ec;
+#ifdef _WIN32
+    fs::path mg_dir = resolve_minigame_dir();
+    fs::create_directories(mg_dir / "roms", ec);
+    fs::create_directories(mg_dir / "cfg", ec);
+    fs::create_directories(mg_dir / "nvram", ec);
+
+    // Official MAME Windows downloads (e.g. mame028x_64bit.exe) are 7-Zip self-extractors.
+    // Extract directly from the installer path into extras/minigame/ so it never tries to
+    // overwrite itself while running!
+    if (is_7z_sfx_exe(src)) {
+        extract_mame_sfx_async(src, mg_dir, false);
+        return;
+    }
+
+    fs::path dst = mg_dir / "mame.exe";
+#else
+    // Write to writable user storage (~/.local/share/VenomProject/minigame/mame) so AppImages stay read-only.
+    fs::path mg_dir = resolve_linux_minigame_user_dir();
+    fs::create_directories(mg_dir / "roms", ec);
+    fs::create_directories(mg_dir / "cfg", ec);
+    fs::create_directories(mg_dir / "nvram", ec);
+    fs::path dst = mg_dir / "mame";
+#endif
+    bool already_same = false;
+    if (fs::exists(dst, ec)) {
+        already_same = fs::equivalent(src, dst, ec);
+        ec.clear();
+    }
+    if (!already_same) {
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            add_log(std::string("[ERROR] Failed to copy MAME binary: ") + ec.message());
+            show_toast("Failed to copy MAME executable!", 4.0f);
+            return;
+        }
+    }
+#ifndef _WIN32
+    chmod(dst.c_str(), 0755);
+#endif
+
+    refresh_minigame_status();
+    add_log(std::string("[MINIGAME] Installed MAME binary -> ") + spidey_normalize_slashes(dst.string()));
+    if (g_mame_unlocked) {
+        show_toast("Installed MAME - JAKKS Plug & Play unlocked!", 3.5f);
+    } else {
+        show_toast("Installed MAME (now browse for jak_spdm.zip to unlock)", 4.0f);
+    }
+}
+
+static void browse_for_jakks_rom_zip() {
+    nfdu8char_t* outPath = nullptr;
+    nfdu8filteritem_t filters[1] = { { "MAME ROM Archive (.zip)", "zip" } };
+    if (NFD_OpenDialogU8(&outPath, filters, 1, nullptr) != NFD_OKAY || !outPath) {
+        return;
+    }
+    fs::path src(outPath);
+    NFD_FreePathU8(outPath);
+
+    std::error_code ec;
+#ifdef _WIN32
+    fs::path mg_dir = resolve_minigame_dir();
+#else
+    fs::path mg_dir = resolve_linux_minigame_user_dir();
+#endif
+    fs::path roms_dir = mg_dir / "roms";
+    fs::create_directories(roms_dir, ec);
+    fs::create_directories(mg_dir / "cfg", ec);
+    fs::create_directories(mg_dir / "nvram", ec);
+
+    std::string fname = src.filename().string();
+    std::string fname_lower = fname;
+    std::transform(fname_lower.begin(), fname_lower.end(), fname_lower.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // Route Spider-Man 3 (2007) zips to jak_spd3.zip and 2004 Spider-Man zips to jak_spdm.zip.
+    const bool is_sp3 = (fname_lower.find("spd3") != std::string::npos ||
+                         fname_lower.find("spider-man 3") != std::string::npos ||
+                         fname_lower.find("spiderman 3") != std::string::npos ||
+                         fname_lower.find("spiderman3") != std::string::npos);
+    const char* dst_name = is_sp3 ? "jak_spd3.zip" : "jak_spdm.zip";
+    fs::path dst = roms_dir / dst_name;
+
+    bool already_same = false;
+    if (fs::exists(dst, ec)) {
+        already_same = fs::equivalent(src, dst, ec);
+        ec.clear();
+    }
+    if (!already_same) {
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            add_log(std::string("[ERROR] Failed to copy ROM zip: ") + ec.message());
+            show_toast("Failed to copy .zip into minigame roms folder!", 4.0f);
+            return;
+        }
+    }
+
+    refresh_minigame_status();
+    add_log(std::string("[MINIGAME] Installed ") + dst_name + " -> " + spidey_normalize_slashes(dst.string()));
+    if (g_mame_unlocked) {
+        show_toast(std::string("Installed ") + dst_name + " - JAKKS Plug & Play unlocked!", 3.5f);
+    } else {
+#ifdef _WIN32
+        show_toast(std::string("Installed ") + dst_name + " (place mame.exe in extras/minigame/ to unlock)", 4.0f);
+#else
+        show_toast(std::string("Installed ") + dst_name + " (install 'mame', e.g., sudo apt install mame, to unlock)", 4.5f);
+#endif
+    }
+}
+
+static void draw_jakks_minigame_button(const char* popup_id, float min_btn_w, float btn_h, bool show_inline_note) {
+    const bool extracting = g_mame_extracting.load();
+    const bool both_roms  = g_mame_unlocked && g_jak_spdm_exists && g_jak_spd3_exists;
+    const bool disabled   = extracting || !g_mame_unlocked || g_mame_running.load() || g_busy.load();
+
+    ImGui::BeginDisabled(disabled);
+    if (!disabled) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.14f, 0.24f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.20f, 0.30f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.95f, 0.26f, 0.34f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.00f, 0.80f, 0.32f, 0.90f));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.17f, 0.24f, 0.72f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.14f, 0.17f, 0.24f, 0.72f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.17f, 0.24f, 0.72f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.32f, 0.38f, 0.50f, 0.50f));
+    }
+
+    const char* btn_label = extracting ? "Extracting MAME..." : (both_roms ? "Bonus: JAKKS Plug & Play  v" : "Bonus: JAKKS Plug & Play");
+    const float btn_w = std::max(min_btn_w, ImGui::CalcTextSize(btn_label).x + 28.0f);
+    if (ImGui::Button(btn_label, ImVec2(btn_w, btn_h))) {
+        if (both_roms) {
+            ImGui::OpenPopup(popup_id);
+        } else if (g_jak_spdm_exists) {
+            launch_jakks_minigame("jak_spdm", "JAKKS Spider-Man (2004 Plug & Play)");
+        } else if (g_jak_spd3_exists) {
+            launch_jakks_minigame("jak_spd3", "JAKKS Spider-Man 3 (2007 Plug & Play)");
+        }
+    }
+    ImGui::PopStyleColor(4);
+    ImGui::EndDisabled();
+
+#ifdef _WIN32
+    const char* locked_hint = "Place mame.exe and jak_spdm.zip in extras/minigame/ to unlock.";
+#else
+    const char* locked_hint = "Install 'mame' (e.g., sudo apt install mame) and place jak_spdm.zip in ~/.local/share/VenomProject/minigame/roms/ to unlock.";
+#endif
+
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        if (!g_mame_unlocked) {
+            ImGui::SetTooltip("%s", locked_hint);
+        } else if (both_roms) {
+            ImGui::SetTooltip("Choose between JAKKS Spider-Man (2004) and Spider-Man 3 (2007) Plug & Play via MAME.");
+        } else if (g_jak_spdm_exists) {
+            ImGui::SetTooltip("Launch JAKKS Spider-Man (2004 Plug & Play) via MAME.\nOptional: add jak_spd3.zip to unlock Spider-Man 3 too.");
+        } else {
+            ImGui::SetTooltip("Launch JAKKS Spider-Man 3 (2007 Plug & Play) via MAME.");
+        }
+    }
+
+    if (show_inline_note) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::AlignTextToFramePadding();
+        if (extracting) {
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.35f, 1.0f),
+                "Extracting MAME archive into extras/minigame/...");
+        } else if (!g_mame_unlocked) {
+            ImGui::TextColored(ImVec4(0.62f, 0.70f, 0.84f, 0.90f), "%s", locked_hint);
+        } else if (both_roms) {
+            ImGui::TextColored(ImVec4(0.42f, 0.95f, 0.62f, 1.0f),
+                "2 Plug & Play titles ready (2004 + Spider-Man 3)");
+        } else if (g_jak_spdm_exists) {
+            ImGui::TextColored(ImVec4(0.42f, 0.95f, 0.62f, 1.0f),
+                "2004 Plug & Play Ready  (MAME)");
+        } else {
+            ImGui::TextColored(ImVec4(0.42f, 0.95f, 0.62f, 1.0f),
+                "Spider-Man 3 Plug & Play Ready  (MAME)");
+        }
+    }
+
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.06f, 0.09f, 0.17f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 0.78f, 0.30f, 0.85f));
+    if (ImGui::BeginPopup(popup_id)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.88f, 0.36f, 1.0f), "SELECT JAKKS PLUG & PLAY GAME");
+        ImGui::Separator();
+        ImGui::Spacing();
+        if (ImGui::Selectable("Spider-Man (2004 Plug & Play)   [jak_spdm]", false, 0, ImVec2(320.0f, 24.0f))) {
+            launch_jakks_minigame("jak_spdm", "JAKKS Spider-Man (2004 Plug & Play)");
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::Selectable("Spider-Man 3 (2007 Plug & Play) [jak_spd3]", false, 0, ImVec2(320.0f, 24.0f))) {
+            launch_jakks_minigame("jak_spd3", "JAKKS Spider-Man 3 (2007 Plug & Play)");
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+}
+
 static void refresh_environment_status() {
     g_exe_exists = safe_exists(kGameExe);
 
@@ -296,6 +929,8 @@ static void refresh_environment_status() {
             if (entry.is_directory(ec) || ext == ".rtz" || ext == ".zip") g_pack_count++;
         }
     }
+
+    refresh_minigame_status();
 }
 
 static void save_build_cfg() {
@@ -898,7 +1533,7 @@ static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
     // 1. CINEMATIC OPEN HERO SHOWCASE (leaves Venom's artwork dramatically visible on upper-right!)
     // Adapt hero height cleanly so cards & readiness strip sit flush and balanced with zero awkward dead void
     float bottom_blocks_h = 25.0f + 148.0f + 18.0f + 25.0f + 144.0f + 8.0f; // ~368px
-    float hero_h = std::clamp(avail_h - bottom_blocks_h, 196.0f, 320.0f);
+    float hero_h = std::clamp(avail_h - bottom_blocks_h, 218.0f, 320.0f);
 
     // Subtle soft left-side editorial backdrop (transparent on the right so Venom shines!)
     dl->AddRectFilledMultiColor(
@@ -919,7 +1554,7 @@ static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
 
     // Editorial Hero Typography on the left
     float tx = p0.x + 12.0f;
-    float ty = p0.y + std::max(14.0f, (hero_h - 168.0f) * 0.42f);
+    float ty = p0.y + std::max(10.0f, (hero_h - 194.0f) * 0.36f);
 
     // Status pill above title
     const char* st_txt = "READY TO PLAY";
@@ -967,6 +1602,10 @@ static void draw_page_home(float t, const SpideyControllerStatus& pad_st) {
         draw_pill_tag(dl, ImVec2(px, py), hp.lbl, hp.bg, hp.bd, IM_COL32(248, 250, 255, 255), &w_used);
         px += w_used + 8.0f;
     }
+
+    // Bonus JAKKS Spider-Man Plug & Play quick-launch button right in the main menu hero
+    ImGui::SetCursorScreenPos(ImVec2(tx, py + 32.0f));
+    draw_jakks_minigame_button("JakksHomePopup", 242.0f, 30.0f, true);
 
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + hero_h));
 
@@ -2196,6 +2835,156 @@ static void draw_page_mods() {
     ImGui::EndGroup();
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
+
+    ImGui::Spacing();
+
+    // Card 5: Bonus JAKKS Spider-Man Plug & Play Minigame (Standalone MAME)
+    const float jakks_card_h = 216.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("JakksModCard", ImVec2(avail_w, jakks_card_h), false, ImGuiWindowFlags_NoScrollbar);
+    {
+        ImVec2 c0 = ImGui::GetWindowPos();
+        ImVec2 c1(c0.x + avail_w, c0.y + jakks_card_h);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        draw_spidey_studio_panel(dl, g_assets, c0, c1,
+            g_mame_unlocked ? IM_COL32(24, 14, 28, 232) : IM_COL32(12, 16, 28, 224),
+            g_mame_unlocked ? IM_COL32(10, 10, 22, 244) : IM_COL32(6, 9, 18, 238),
+            g_mame_unlocked ? IM_COL32(255, 200, 72, 225) : IM_COL32(110, 130, 175, 160),
+            1.0f,
+            g_mame_unlocked ? IM_COL32(238, 48, 62, 240) : IM_COL32(120, 135, 165, 180));
+
+        // Left: Plug & Play TV Games Preview Box
+        ImVec2 pv0(c0.x + 16.0f, c0.y + 14.0f);
+        ImVec2 pv1(c0.x + 140.0f, c0.y + jakks_card_h - 14.0f);
+        dl->AddRectFilledMultiColor(pv0, pv1,
+            g_mame_unlocked ? IM_COL32(175, 24, 38, 240) : IM_COL32(26, 30, 44, 240),
+            g_mame_unlocked ? IM_COL32(32, 54, 138, 245) : IM_COL32(18, 22, 34, 245),
+            IM_COL32(10, 12, 22, 252), IM_COL32(14, 16, 26, 252));
+        dl->AddRect(pv0, pv1,
+            g_mame_unlocked ? IM_COL32(255, 205, 80, 220) : IM_COL32(110, 130, 170, 145),
+            6.0f, 0, 1.5f);
+
+        if (g_assets.spideyhbar.valid()) {
+            dl->AddImage(g_assets.spideyhbar.id(),
+                ImVec2(pv0.x + 28.0f, pv0.y + 14.0f),
+                ImVec2(pv1.x - 28.0f, pv0.y + 84.0f),
+                ImVec2(0, 0), ImVec2(1, 1),
+                g_mame_unlocked ? IM_COL32(255, 255, 255, 255) : IM_COL32(150, 160, 180, 155));
+        }
+
+        ImFont* mf = g_font_mono ? g_font_mono : g_font_body;
+        const char* tag1 = "TV GAMES";
+        ImVec2 t1s = mf->CalcTextSizeA(10.5f, FLT_MAX, 0.0f, tag1);
+        dl->AddText(mf, 10.5f,
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - t1s.x) * 0.5f, pv0.y + 92.0f),
+            g_mame_unlocked ? IM_COL32(255, 224, 92, 255) : IM_COL32(150, 165, 195, 210), tag1);
+
+        const char* tag2 = g_mame_unlocked ? (g_jak_spd3_exists ? "2004 + SP3" : "UNLOCKED") : "LOCKED";
+        ImVec2 t2s = mf->CalcTextSizeA(11.0f, FLT_MAX, 0.0f, tag2);
+        dl->AddText(mf, 11.0f,
+            ImVec2(pv0.x + ((pv1.x - pv0.x) - t2s.x) * 0.5f, pv1.y - 22.0f),
+            g_mame_unlocked ? IM_COL32(115, 245, 165, 255) : IM_COL32(180, 155, 140, 220), tag2);
+    }
+
+    ImGui::SetCursorPos(ImVec2(156.0f, 14.0f));
+    ImGui::BeginGroup();
+    if (g_font_h2) ImGui::PushFont(g_font_h2);
+    ImGui::TextColored(ImVec4(1.0f, 0.86f, 0.36f, 1.0f), "BONUS: JAKKS SPIDER-MAN PLUG & PLAY");
+    if (g_font_h2) ImGui::PopFont();
+    ImGui::SameLine(0.0f, 12.0f);
+    if (g_mame_unlocked) {
+        draw_badge("UNLOCKED", ImVec4(0.14f, 0.58f, 0.30f, 1.0f), ImVec4(0.95f, 1.0f, 0.96f, 1.0f));
+        if (g_jak_spd3_exists) {
+            ImGui::SameLine(0.0f, 8.0f);
+            draw_badge("SPIDER-MAN 3 READY", ImVec4(0.68f, 0.14f, 0.24f, 1.0f), ImVec4(1.0f, 0.96f, 0.92f, 1.0f));
+        }
+    } else {
+        draw_badge("LOCKED", ImVec4(0.32f, 0.30f, 0.38f, 1.0f), ImVec4(0.84f, 0.86f, 0.92f, 1.0f));
+    }
+
+    ImGui::Spacing();
+    draw_jakks_minigame_button("JakksModsPopup", 230.0f, 30.0f, false);
+
+    ImGui::SameLine(0.0f, 10.0f);
+#ifdef _WIN32
+    const char* folder_lbl = "Open extras/minigame Folder";
+#else
+    const char* folder_lbl = "Open Minigame Data Folder";
+#endif
+    const float folder_w   = ImGui::CalcTextSize(folder_lbl).x + 28.0f;
+    if (ImGui::Button(folder_lbl, ImVec2(folder_w, 30.0f))) {
+        std::error_code ec;
+        fs::path mg_dir(g_minigame_user_dir.empty() ? g_minigame_dir : g_minigame_user_dir);
+        fs::create_directories(mg_dir / "roms", ec);
+        fs::create_directories(mg_dir / "cfg", ec);
+        fs::create_directories(mg_dir / "nvram", ec);
+        open_external_url(mg_dir.make_preferred().string());
+    }
+
+    // Row 2: One-click setup browsers for MAME binary and ROM .zip files
+#ifdef _WIN32
+    const char* mame_lbl   = "Browse for mame.exe";
+#else
+    const char* mame_lbl   = "Browse for mame";
+#endif
+    const float mame_w     = ImGui::CalcTextSize(mame_lbl).x + 28.0f;
+    if (ImGui::Button(mame_lbl, ImVec2(mame_w, 28.0f))) {
+        browse_for_mame_exe();
+    }
+    if (ImGui::IsItemHovered()) {
+#ifdef _WIN32
+        ImGui::SetTooltip("Select mame.exe (or official MAME 7-Zip SFX installer) to install into extras/minigame/.");
+#else
+        ImGui::SetTooltip("Select a portable Linux mame binary (optional if 'mame' is installed via your package manager).");
+#endif
+    }
+
+    ImGui::SameLine(0.0f, 10.0f);
+    const char* browse_lbl = "Browse for .zip file";
+    const float browse_w   = ImGui::CalcTextSize(browse_lbl).x + 28.0f;
+    if (ImGui::Button(browse_lbl, ImVec2(browse_w, 28.0f))) {
+        browse_for_jakks_rom_zip();
+    }
+    if (ImGui::IsItemHovered()) {
+#ifdef _WIN32
+        ImGui::SetTooltip("Select jak_spdm.zip (2004) or jak_spd3.zip (Spider-Man 3) to copy it into extras/minigame/roms/.");
+#else
+        ImGui::SetTooltip("Select jak_spdm.zip (2004) or jak_spd3.zip (Spider-Man 3) to copy it into ~/.local/share/VenomProject/minigame/roms/.");
+#endif
+    }
+
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(avail_w - 22.0f);
+    if (!g_mame_unlocked) {
+#ifdef _WIN32
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.42f, 0.96f),
+            "Place mame.exe and jak_spdm.zip in extras/minigame/ to unlock.");
+#else
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.42f, 0.96f),
+            "Install 'mame' (e.g., sudo apt install mame) and place jak_spdm.zip in ~/.local/share/VenomProject/minigame/roms/ to unlock.");
+#endif
+    } else {
+        ImGui::TextColored(ImVec4(0.88f, 0.95f, 0.92f, 0.96f),
+            "Ready to launch directly into JAKKS Pacific Spider-Man TV Games via standalone MAME (fullscreen + joystick).");
+    }
+    ImGui::Spacing();
+#ifdef _WIN32
+    const char* mame_name_lbl = "mame.exe";
+#else
+    const char* mame_name_lbl = "mame";
+#endif
+    ImGui::TextColored(ImVec4(0.68f, 0.76f, 0.90f, 0.92f),
+        "Detected: %s [%s]  |  jak_spdm.zip (2004) [%s]  |  jak_spd3.zip (2007, optional) [%s]. "
+        "The launcher hides and pauses controller polling while MAME runs, then restores automatically on exit.",
+        mame_name_lbl,
+        g_mame_exe_exists ? "FOUND" : "MISSING",
+        g_jak_spdm_exists ? "FOUND" : "MISSING",
+        g_jak_spd3_exists ? "FOUND" : "OPTIONAL");
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
 }
 
 static void open_external_url(const std::string& url) {
@@ -2572,6 +3361,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         1280, 820,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
     );
+    g_main_win = win;
     spidey_input_set_window(win);
     SDL_SetWindowMinimumSize(win, 1060, 680);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -2641,10 +3431,67 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
         }
     }
     float settings_poll_accum = 0.0f;
+    float minigame_poll_accum = 0.0f;
     float update_poll_accum = 0.0f;
     bool  prev_game_running = false;
 
     while (s_launcher_running) {
+        // Handle completion of background MAME 7-Zip SFX extraction.
+        if (g_mame_extract_done.exchange(false)) {
+            if (g_mame_extract_thread.joinable()) {
+                g_mame_extract_thread.join();
+            }
+            refresh_minigame_status();
+            if (g_mame_extract_ok.load()) {
+                if (!g_mame_pending_rom.empty()) {
+                    std::string rom = g_mame_pending_rom;
+                    std::string ttl = g_mame_pending_title;
+                    g_mame_pending_rom.clear();
+                    g_mame_pending_title.clear();
+                    launch_jakks_minigame(rom.c_str(), ttl.c_str());
+                } else if (g_mame_unlocked) {
+                    show_toast("MAME extracted cleanly - JAKKS Plug & Play unlocked!", 4.0f);
+                } else {
+                    show_toast("MAME extracted! Now browse for jak_spdm.zip to unlock.", 4.0f);
+                }
+            } else {
+                g_mame_pending_rom.clear();
+                g_mame_pending_title.clear();
+                show_toast("MAME extraction failed - check Bug Log for details.", 4.5f);
+            }
+        }
+
+        // Restore and refocus the launcher window as soon as standalone MAME exits.
+        if (g_mame_just_exited.exchange(false)) {
+            if (g_mame_wait_thread.joinable()) {
+                g_mame_wait_thread.join();
+            }
+            SDL_ShowWindow(win);
+            SDL_RestoreWindow(win);
+            SDL_RaiseWindow(win);
+            SDL_SetWindowInputFocus(win);
+            refresh_minigame_status();
+            uint32_t mcode = g_mame_exit_code.load();
+            char mbuf[192];
+            snprintf(mbuf, sizeof(mbuf), "[MINIGAME] %s exited (code=%u). Restored launcher.",
+                g_mame_active_title.c_str(), static_cast<unsigned>(mcode));
+            add_log(mbuf);
+            show_toast("Returned from " + g_mame_active_title, 3.0f);
+        }
+
+        // While MAME is running, pause launcher controller polling and skip rendering so MAME
+        // has exclusive gamepad/CPU access, while keeping the Win32/SDL quit queue responsive.
+        if (g_mame_running.load()) {
+            SDL_Event ev;
+            while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_QUIT) {
+                    s_launcher_running = false;
+                }
+            }
+            SDL_Delay(50);
+            continue;
+        }
+
         spidey_input_poll();
         if (spidey_input_consume_remap_completed()) {
             g_gs.controller = spidey_input_get_config();
@@ -2688,6 +3535,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
                     load_game_settings();
                 }
             }
+        }
+        // Re-check extras/minigame files once per second so dropping mame.exe + ROM unlocks live
+        minigame_poll_accum += io.DeltaTime;
+        if (minigame_poll_accum >= 1.0f) {
+            minigame_poll_accum = 0.0f;
+            refresh_minigame_status();
         }
         SpideyControllerStatus pad_st = spidey_input_get_status();
 
@@ -3002,7 +3855,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR lpCmdLine, int) {
     g_assets.destroy_all();
     if (g_bg_tex) { SDL_DestroyTexture(g_bg_tex); g_bg_tex = nullptr; }
 
+    if (g_mame_extract_thread.joinable()) {
+        if (g_mame_extracting.load()) g_mame_extract_thread.detach();
+        else                          g_mame_extract_thread.join();
+    }
+    if (g_mame_wait_thread.joinable()) {
+        if (g_mame_running.load()) g_mame_wait_thread.detach();
+        else                       g_mame_wait_thread.join();
+    }
     if (g_game_proc) CloseHandle(g_game_proc);
+    g_main_win = nullptr;
     spidey_updater_shutdown();
     spidey_input_shutdown();
     ImGui_ImplSDLRenderer2_Shutdown();
